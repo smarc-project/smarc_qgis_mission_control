@@ -30,6 +30,7 @@ from ..domain.missionplan import MissionPlan
 from ..domain.tasks import Task
 from ..domain.taskspatial import iterTaskWaypoints
 from ..domain.waypoints import Waypoint
+from .MissionAreas import MissionAreas
 from .MissionLayers import (
     addMissionGroup,
     addMissionLayer,
@@ -87,6 +88,7 @@ class MissionLayerBridge(QObject):
     _planUuid: UUID
     waypointLayer: QgsVectorLayer
     tracks: MissionTracks
+    areas: MissionAreas
 
     def __init__(self, plan: MissionPlan, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -252,6 +254,7 @@ class MissionLayerBridge(QObject):
 
         # Setup the tracks layer
         self.tracks = MissionTracks(self.parent(), layerGroup, self)
+        self.areas = MissionAreas(self.parent(), layerGroup, self)
 
     def _populateLayers(self, plan: MissionPlan) -> None:
         for task in plan.leaves():
@@ -469,12 +472,12 @@ class MissionLayerBridge(QObject):
         else:
             qgs.removeMapLayer(layerId)
 
-        try:
-            layerId = self.tracks._layer.id()
-        except RuntimeError:
-            # Layer may have been removed externally, e.g. during QGIS shutdown
-            pass
-        else:
+        for layer in (self.tracks._layer, self.areas.layer()):
+            try:
+                layerId = layer.id()
+            except RuntimeError:
+                # Layer may have been removed externally, e.g. during QGIS shutdown
+                continue
             qgs.removeMapLayer(layerId)
 
         smarcGroup = findSmarcGroup()
