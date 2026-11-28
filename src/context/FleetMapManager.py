@@ -25,7 +25,6 @@ from qgis.utils import iface
 from qgis.PyQt.QtCore import QObject, QVariant, pyqtSignal, pyqtSlot
 from qgis.PyQt.QtGui import QColor
 
-from ..projectdirty import keepProjectDirtyFlag
 from .FleetState import FleetState
 
 
@@ -72,6 +71,8 @@ class FleetMapManager(QObject):
     vehicleUpdated = pyqtSignal(str)
 
     _waypointLayer: QgsVectorLayer | None = None
+    # Other layers find their place in the layer tree by this name.
+    LAYER_NAME = 'SMaRCVehiclePositionLayer'
 
     def __init__(self, fleetState: FleetState, parent: QObject | None):
         super().__init__(parent)
@@ -99,10 +100,17 @@ class FleetMapManager(QObject):
     @pyqtSlot()
     def _setupWaypointLayer(self):
         qgs = QgsProject.instance()
+        # Our live layer is not the user's work: adding it must not make QGIS
+        # ask to save an otherwise untouched project on quit.
+        wasDirty = qgs.isDirty()
+        # Remove any stale layers
+        matching = qgs.mapLayersByName(self.LAYER_NAME)
+        qgs.removeMapLayers([l.id() for l in matching])
+
         # Setup our layer
         self._waypointLayer = QgsVectorLayer(
             'point?crs=epsg:4326',
-            'SMaRCVehiclePositionLayer',
+            self.LAYER_NAME,
             'memory'
         )
         self._waypointLayer.dataProvider().addAttributes([
@@ -135,21 +143,17 @@ class FleetMapManager(QObject):
         # Customized renderer which will colorize points for each vehicle
         self._waypointLayer.setRenderer(QgsCategorizedSymbolRenderer("vehicle-name"))
 
-        with keepProjectDirtyFlag():
-            # Remove any stale layers
-            matching = qgs.mapLayersByName('SMaRCVehiclePositionLayer')
-            qgs.removeMapLayers([l.id() for l in matching])
+        # Register layer with project
+        qgs.addMapLayer(self._waypointLayer, False)
 
-            # Register layer with project
-            qgs.addMapLayer(self._waypointLayer, False)
+        # Make the layer non-removable (by users)
+        flags = self._waypointLayer.flags()
+        flags &= ~self._waypointLayer.LayerFlag.Removable
+        self._waypointLayer.setFlags(flags)
 
-            # Make the layer non-removable (by users)
-            flags = self._waypointLayer.flags()
-            flags &= ~self._waypointLayer.LayerFlag.Removable
-            self._waypointLayer.setFlags(flags)
-
-            # Insert the layer at top of layer tree
-            qgs.layerTreeRoot().insertLayer(0, self._waypointLayer)
+        # Insert the layer at top of layer tree
+        QgsProject.instance().layerTreeRoot().insertLayer(0, self._waypointLayer)
+        qgs.setDirty(wasDirty)
 
         #TODO auto-select/highlight newly created layer
 
