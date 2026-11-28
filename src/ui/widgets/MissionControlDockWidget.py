@@ -11,6 +11,7 @@ from ...context.FleetContext import FleetContext
 from ...mission.MissionContext import MissionContext
 from ...mission.MissionDocument import MissionDocument
 from ..generated.MissionControlDockWidgetUi import Ui_MissionControlDockWidget
+from ..VehicleHealthMessages import VehicleHealthMessages
 from .FleetControlWidget import FleetControlWidget
 from .LiveViewWidget import LiveViewWidget
 from .MissionPlanWidget import MissionPlanWidget
@@ -65,6 +66,11 @@ class MissionControlDockWidget(QgsDockWidget):
             self.ui.tabWidget
         )
         self.ui.tabWidget.addTab(self.ui.tabLiveView, "")
+        self._vehicleHealthMessages = VehicleHealthMessages(
+            self._fleetContext.state,
+            iface.messageBar(),
+            self,
+        )
 
         # Setup mission plan context
         self._missionContext.firstMissionLoaded.connect(self.onFirstMissionLoaded)

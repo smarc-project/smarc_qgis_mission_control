@@ -39,6 +39,8 @@ class VehicleSensorEvent(VehicleEvent):
     speed: float | None = None
     roll: float | None = None
     pitch: float | None = None
+    # A VehicleHealth word, or a newer one this plugin does not know yet.
+    health: str | None = None
 
 @dataclass
 class VehicleTaskStateEvent(VehicleEvent):
@@ -202,6 +204,19 @@ class MqttService(QObject):
                 self.vehicleSensorEvent.emit(deepcopy(vehicleSensorEvent))
             elif sensor in ['heading', 'course', 'depth', 'speed', 'roll', 'pitch']:
                 setattr(vehicleSensorEvent, sensor, float(message.payload))
+            elif sensor == 'health':
+                try:
+                    health = json.loads(message.payload)
+                except ValueError:
+                    print(f'vehicle health is not JSON: {message.payload!r}')
+                    return
+                # Junk, which must not show as an unknown level.
+                if not isinstance(health, str) or not health:
+                    print(f'vehicle health is not a word: {message.payload!r}')
+                    return
+                # An event of its own, sent at once: kept out of the cached event, an old
+                # health would ride along on every later position and could never clear.
+                self.vehicleSensorEvent.emit(VehicleSensorEvent(vehicleTopic, health=health))
             elif sensor in ['bt', 'executing_tasks']:
                 # explicitly unhandled sensors
                 ...
