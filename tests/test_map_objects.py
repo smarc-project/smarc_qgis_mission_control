@@ -6,11 +6,14 @@ from qgis.core import (
     Qgis,
     QgsApplication,
     QgsDistanceArea,
+    QgsLayerTreeGroup,
+    QgsLayerTreeModel,
+    QgsLayerTreeNode,
     QgsPointXY,
     QgsProject,
     QgsVectorLayer,
 )
-from qgis.PyQt.QtCore import QCoreApplication
+from qgis.PyQt.QtCore import QCoreApplication, QModelIndex, QPersistentModelIndex, Qt
 
 from src.context.FleetMapManager import FleetMapManager
 from src.context.MapObjectLayers import MapObjectLayers
@@ -323,6 +326,45 @@ def test_unload_moves_the_users_layer_out_of_the_group(qgis_app):
     QCoreApplication.processEvents()
 
     root = QgsProject.instance().layerTreeRoot()
+    assert QgsProject.instance().mapLayer(userLayer.id()) is userLayer
+    assert [node.name() for node in root.children()] == ["my notes"]
+    QgsProject.instance().clear()
+
+
+def _dragInLayersPanel(node: QgsLayerTreeNode, toGroup: QgsLayerTreeGroup, row: int) -> None:
+    # What the Layers panel does on a drop: the model inserts a copy of the node read back
+    # from the drag data, then the view removes the dragged rows, which deletes the node.
+    model = QgsLayerTreeModel(QgsProject.instance().layerTreeRoot())
+    model.setFlag(QgsLayerTreeModel.AllowNodeReorder)
+    dragged = QPersistentModelIndex(model.node2index(node))
+    data = model.mimeData([QModelIndex(dragged)])
+    assert model.dropMimeData(data, Qt.MoveAction, row, 0, model.node2index(toGroup))
+    assert model.removeRows(dragged.row(), 1, dragged.parent())
+
+
+def test_a_dragged_group_is_kept_and_removed_on_unload(qgis_app):
+    QgsProject.instance().clear()
+    root = QgsProject.instance().layerTreeRoot()
+    mapObjects = MapObjectLayers(None)
+    mapObjects.onMapObjectMessage("buoy-P", POINT)
+    userLayer = _addUserLayerToGroup()
+    _dragInLayersPanel(_group(), root, 0)
+
+    mapObjects.onMapObjectMessage("survey-A", POLYGON)
+    QCoreApplication.processEvents()
+
+    assert [node.name() for node in root.children()] == [MapObjectLayers.GROUP_NAME]
+    assert sorted(node.name() for node in _group().findLayers()) == [
+        "Map areas",
+        "Map paths",
+        "Map points",
+        "my notes",
+    ]
+    assert set(_drawn("Map points")) == {"buoy-P"}
+
+    mapObjects.cleanup()
+    QCoreApplication.processEvents()
+
     assert QgsProject.instance().mapLayer(userLayer.id()) is userLayer
     assert [node.name() for node in root.children()] == ["my notes"]
     QgsProject.instance().clear()
