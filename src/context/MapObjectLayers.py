@@ -134,7 +134,10 @@ class MapObjectLayers(QObject):
         self._removeLayers()
 
     def _removeLayers(self) -> None:
-        """Take our layers and group out of the project, skipping any already deleted."""
+        """Take our layers and group out of the project, skipping any already deleted.
+
+        The user's own layers in the group stay in the project, beside where it was.
+        """
         self._drawn.clear()
         qgs = QgsProject.instance()
         wasDirty = qgs.isDirty()
@@ -145,7 +148,16 @@ class MapObjectLayers(QObject):
         # A group left in the layer tree is removed during QGIS's own teardown,
         # after its layer panel is gone, and that crashes QGIS on quit (#148).
         if self._group is not None and not sip.isdeleted(self._group):
-            self._group.parent().removeChildNode(self._group)
+            # What is left in the group is the user's: QGIS adds a new layer next to the
+            # selected one, so it lands here while one of ours is selected. Removing the
+            # group would take those layers out of the project too, so they move out
+            # beside it.
+            parent = self._group.parent()
+            index = parent.children().index(self._group)
+            for node in self._group.children():
+                parent.insertChildNode(index, node.clone())
+                index += 1
+            parent.removeChildNode(self._group)
         qgs.setDirty(wasDirty)
         self._layersByShape.clear()
         self._group = None
