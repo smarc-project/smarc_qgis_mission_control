@@ -1,14 +1,15 @@
-import json
 from pathlib import Path
 from typing import Type
 
 import pytest
+from qgis.core import QgsApplication
+from test_mission_plan_widget import _open
 
-from src.domain.missionplan import MissionPlan
+from qgis.PyQt.QtCore import Qt
+
+from src.domain.missionplan import GroupKind, MissionPlan
 from src.domain.tasks import AUVDepthMovePathTask, MovePathTask, Task
 from src.domain.waypoints import AUVWaypoint, GeoPoint, Waypoint
-from src.mission.MissionContext import MissionContext
-from src.ui.widgets.MissionPlanWidget import MissionPlanWidget
 from src.ui.widgets.WaypointTableWidget import WaypointTableWidget
 
 # What a map click puts in a waypoint: every digit of a double.
@@ -19,23 +20,26 @@ CLICKED_POINTS = [
 
 
 @pytest.mark.parametrize(
-    ("taskCls", "waypointCls"),
-    [(MovePathTask, GeoPoint), (AUVDepthMovePathTask, AUVWaypoint)],
+    ("taskCls", "waypointCls", "lastFieldInView"),
+    [
+        (MovePathTask, GeoPoint, "tolerance"),
+        # Seven columns don't fit beside each other in a dock; the ones after Depth scroll.
+        (AUVDepthMovePathTask, AUVWaypoint, "target_depth"),
+    ],
 )
-def test_every_column_fits_its_values_in_the_dock(
-        qgis_app, tmp_path: Path, taskCls: Type[Task], waypointCls: Type[Waypoint]):
+def test_waypoint_coordinates_are_not_cut_off_in_the_dock(
+        qgis_app: QgsApplication,
+        tmp_path: Path,
+        taskCls: Type[Task],
+        waypointCls: Type[Waypoint],
+        lastFieldInView: str,
+) -> None:
     task = taskCls(
         description="survey",
         waypoints=[waypointCls(latitude=lat, longitude=lon) for lat, lon in CLICKED_POINTS],
     )
-    plan = MissionPlan(name="seq", description="out and back", tasks=[task])
-    path = tmp_path / "mission.json"
-    path.write_text(json.dumps(plan.toJson()))
-    context = MissionContext()
-    widget = MissionPlanWidget(context)
-    context.activeMissionChanged.connect(widget.onActiveMissionChanged)
-    context.loadMissionFromFile(path)
-    context.changeActiveMission(plan.uuid)
+    plan = MissionPlan(name=GroupKind.SEQ.value, description="out and back", tasks=[task])
+    widget, _ = _open(plan, tmp_path)
     # About as wide as the dock is in use, on a 2560 px wide screen.
     widget.resize(360, 520)
     widget.show()
@@ -46,12 +50,17 @@ def test_every_column_fits_its_values_in_the_dock(
     [table] = [editor for editor in widget.findChildren(WaypointTableWidget)
                if editor.isVisible()]
     view = table.ui.waypointTable
+    model = view.model()
     header = view.horizontalHeader()
+    fieldNames = [field.name for field in model.schema().fields]
+    latitude = model.index(0, fieldNames.index("latitude"))
+    assert model.data(latitude, Qt.DisplayRole) == "59.3229986"
+    # Editing starts from every digit, so the waypoint stays where it was clicked.
+    assert model.data(latitude, Qt.EditRole) == "59.32299861234567"
     for column in range(header.count()):
-        # Narrower than its widest value, a column elides it: 59.3229986…
+        # Narrower than its widest value, a column elides it: 59.3229…
         assert header.sectionSize(column) >= view.sizeHintForColumn(column), \
-            view.model().headerData(column, header.orientation())
-    # Both coordinates are in view without scrolling; the short columns may scroll.
-    longitude = [field.name for field in view.model().schema().fields].index("longitude")
-    assert header.sectionViewportPosition(longitude) + header.sectionSize(longitude) \
+            model.headerData(column, header.orientation())
+    last = fieldNames.index(lastFieldInView)
+    assert header.sectionViewportPosition(last) + header.sectionSize(last) \
         <= view.viewport().width()
