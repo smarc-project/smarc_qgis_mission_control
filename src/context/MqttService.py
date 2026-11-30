@@ -18,7 +18,7 @@ import paho.mqtt.client as mqtt
 from ..compat import StrEnum
 from ..domain.mapobjects import mapObjectNameFromTopic
 from ..domain.missionplan import MissionPlan
-from ..domain.waraps import WaraPsAvailableTask, WaraPsExecutingTask
+from ..domain.waraps import TaskSignal, WaraPsAvailableTask, WaraPsExecutingTask
 from ..domain.waypoints import GeoPoint
 
 # Free-text responses from officers before WARA-PS 1.1.2 that are not a refusal.
@@ -256,6 +256,7 @@ class MqttService(QObject):
                 print(f'unsupported sensor', sensor)
         elif vehicleSubtopic == '/direct_execution_info':
             data = json.loads(message.payload)
+            knownSignals = {signal.value for signal in TaskSignal}
             tasksExecuting = [
                 WaraPsExecutingTask(
                     description=task['description'],
@@ -268,7 +269,13 @@ class MqttService(QObject):
             event = VehicleTaskStateEvent(
                 # TODO
                 vehicleTopic=vehicleTopic,
-                tasksAvailable=[],
+                tasksAvailable=[
+                    WaraPsAvailableTask(
+                        name=row['name'],
+                        # WARA-PS has only these four; anything else could not be sent from here.
+                        signals=[TaskSignal(name) for name in row['signals'] if name in knownSignals],
+                    ) for row in data['tasks-available']
+                ],
                 tasksExecuting=tasksExecuting,
             )
             self.vehicleTaskStateEvent.emit(event)
@@ -440,19 +447,25 @@ class MqttService(QObject):
             self.publishSkipTaskSignal(vehicleTopic, taskUuid)
 
     def publishSkipTaskSignal(self, vehicleTopic: str, taskUuid: UUID):
-        self.publishTaskSignal(vehicleTopic, taskUuid, '$enough', 'the skip')
+        self.publishTaskSignal(vehicleTopic, taskUuid, TaskSignal.ENOUGH, 'the skip')
 
     @pyqtSlot(dict)
     def onAbortTasksSignal(self, targets: dict[str, list[UUID]]) -> None:
         for vehicleTopic, taskUuids in targets.items():
             for taskUuid in taskUuids:
-                self.publishTaskSignal(vehicleTopic, taskUuid, '$abort', 'the abort')
+                self.publishTaskSignal(vehicleTopic, taskUuid, TaskSignal.ABORT, 'the abort')
+
+    @pyqtSlot(str, WaraPsExecutingTask, TaskSignal)
+    def onTaskSignal(self, vehicleTopic: str, task: WaraPsExecutingTask, signal: TaskSignal) -> None:
+        # A task started without a description (start-task allows it) goes by its type.
+        what = f'\u201c{task.description}\u201d' if task.description else task.type
+        self.publishTaskSignal(vehicleTopic, task.uuid, signal, f'{signal} on {what}')
 
     def publishTaskSignal(
         self,
         vehicleTopic: str,
         taskUuid: UUID,
-        signal: str,
+        signal: TaskSignal,
         refusalWords: str,
     ) -> None:
         """Send one WARA-PS task signal ($enough, $abort, ...) to one executing task."""

@@ -2,15 +2,29 @@ from dataclasses import dataclass
 from typing import Annotated
 from uuid import UUID
 
+from ..compat import StrEnum
 from .missionplan import MissionPlan
 from .schema import Column, SchemaMixin
 from .tasks import CustomTask, Task
 
 
+class TaskSignal(StrEnum):
+    """The WARA-PS signals a signal-task can carry to one executing task."""
+    PAUSE = "$pause"
+    CONTINUE = "$continue"
+    # Ends the task as finished. A leaf of a mission ends its whole mission with it.
+    ENOUGH = "$enough"
+    # Ends the task as failed. A leaf of a mission fails its whole mission with it.
+    ABORT = "$abort"
+
+# The officer's status of a task held by $pause; only such a task takes $continue.
+PAUSED_STATUS = "paused"
+
 @dataclass
 class WaraPsAvailableTask:
     name: str
-    signals: list[str]
+    # The signals this task's server takes, as tasks-available lists them.
+    signals: list[TaskSignal]
 
 @dataclass
 class WaraPsExecutingTask(SchemaMixin):
@@ -19,6 +33,17 @@ class WaraPsExecutingTask(SchemaMixin):
     status: Annotated[str, Column('Status')]
 
     uuid: UUID
+
+
+def signalsFor(
+    task: WaraPsExecutingTask,
+    available: list[WaraPsAvailableTask],
+) -> list[TaskSignal]:
+    """The signals tasks-available lists for the executing task's name; none if it is not listed."""
+    for row in available:
+        if row.name == task.type:
+            return row.signals
+    return []
 
 
 def actionServerName(task: Task) -> str:
