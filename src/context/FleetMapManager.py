@@ -149,7 +149,7 @@ class FleetMapManager(QObject):
             self._waypointLayer.setFlags(flags)
 
             # Insert the layer at top of layer tree
-            QgsProject.instance().layerTreeRoot().insertLayer(0, self._waypointLayer)
+            qgs.layerTreeRoot().insertLayer(0, self._waypointLayer)
 
         #TODO auto-select/highlight newly created layer
 
