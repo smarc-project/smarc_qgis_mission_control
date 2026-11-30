@@ -49,7 +49,10 @@ COLOR_EXPRESSION = f'coalesce("color", \'{DEFAULT_MAP_OBJECT_COLOR}\')'
 MAP_OBJECTS_GROUP_PROPERTY = 'smarc_qgis_mission_control/mapObjects'
 # Marks a layer the plugin made for map objects, apart from the user's own layers that land
 # in its group. Saved with the project too, so a saved project's empty map-object layers are
-# removed with its group instead of being moved out with the user's.
+# removed with its group instead of being moved out with the user's. The mark is the layer's
+# own id, and a layer is ours only while the two match: Duplicate Layer copies custom
+# properties to a clone with a new id, and that copy is the user's. A saved project keeps
+# layer ids, so its layers still match.
 MAP_OBJECTS_LAYER_PROPERTY = 'smarc_qgis_mission_control/mapObjectLayer'
 
 
@@ -155,7 +158,7 @@ class MapObjectLayers(QObject):
         qgs.removeMapLayers([
             layer.id()
             for layer in qgs.mapLayers().values()
-            if layer.customProperty(MAP_OBJECTS_LAYER_PROPERTY, False)
+            if layer.customProperty(MAP_OBJECTS_LAYER_PROPERTY) == layer.id()
         ])
         # A group left in the layer tree is removed during QGIS's own teardown,
         # after its layer panel is gone, and that crashes QGIS on quit (#148).
@@ -269,7 +272,7 @@ class MapObjectLayers(QObject):
         # Map objects come back from the broker (they are retained); skip QGIS's
         # "temporary scratch layers will be lost" warning for them.
         layer.setCustomProperty('skipMemoryLayersCheck', 1)
-        layer.setCustomProperty(MAP_OBJECTS_LAYER_PROPERTY, True)
+        layer.setCustomProperty(MAP_OBJECTS_LAYER_PROPERTY, layer.id())
         QgsProject.instance().addMapLayer(layer, False)
         group.addLayer(layer)
         return layer
