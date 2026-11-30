@@ -368,3 +368,32 @@ def test_a_dragged_group_is_kept_and_removed_on_unload(qgis_app):
     assert QgsProject.instance().mapLayer(userLayer.id()) is userLayer
     assert [node.name() for node in root.children()] == ["my notes"]
     QgsProject.instance().clear()
+
+
+def test_a_saved_projects_group_is_replaced_and_the_users_layer_kept(qgis_app, tmp_path):
+    QgsProject.instance().clear()
+    mapObjects = MapObjectLayers(None)
+    mapObjects.onMapObjectMessage("buoy-P", POINT)
+    _addUserLayerToGroup()
+    projectPath = tmp_path / "with-map-objects.qgz"
+    assert QgsProject.instance().write(str(projectPath))
+    QgsProject.instance().clear()
+    # Opening it gives back the group with our saved, now empty layers and the user's
+    assert QgsProject.instance().read(str(projectPath))
+
+    mapObjects.onMapObjectMessage("survey-A", POLYGON)
+    QCoreApplication.processEvents()
+
+    try:
+        root = QgsProject.instance().layerTreeRoot()
+        assert [node.name() for node in root.children()] == [
+            MapObjectLayers.GROUP_NAME,
+            "my notes",
+        ]
+        for name in ("Map points", "Map paths", "Map areas"):
+            assert len(QgsProject.instance().mapLayersByName(name)) == 1
+        assert set(_drawn("Map areas")) == {"survey-A"}
+        assert len(QgsProject.instance().mapLayersByName("my notes")) == 1
+    finally:
+        mapObjects.cleanup()
+        QgsProject.instance().clear()
