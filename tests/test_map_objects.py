@@ -331,6 +331,29 @@ def test_unload_moves_the_users_layer_out_of_the_group(qgis_app):
     QgsProject.instance().clear()
 
 
+def test_unload_keeps_the_users_duplicate_of_our_layer(qgis_app):
+    QgsProject.instance().clear()
+    mapObjects = MapObjectLayers(None)
+    mapObjects.onMapObjectMessage("survey-A", POLYGON)
+    [areas] = QgsProject.instance().mapLayersByName("Map areas")
+    # What Layers > Duplicate Layer does: a clone, which carries our custom properties,
+    # added next to the original
+    duplicate = areas.clone()
+    duplicate.setName("Map areas copy")
+    QgsProject.instance().addMapLayer(duplicate, False)
+    group = _group()
+    group.insertLayer(group.children().index(group.findLayer(areas)) + 1, duplicate)
+    duplicateId = duplicate.id()
+
+    mapObjects.cleanup()
+    QCoreApplication.processEvents()
+
+    root = QgsProject.instance().layerTreeRoot()
+    assert QgsProject.instance().mapLayer(duplicateId) is not None
+    assert [node.name() for node in root.children()] == ["Map areas copy"]
+    QgsProject.instance().clear()
+
+
 def _dragInLayersPanel(node: QgsLayerTreeNode, toGroup: QgsLayerTreeGroup, row: int) -> None:
     # What the Layers panel does on a drop: the model inserts a copy of the node read back
     # from the drag data, then the view removes the dragged rows, which deletes the node.
