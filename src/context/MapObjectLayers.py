@@ -41,6 +41,12 @@ EXPIRY_CHECK_INTERVAL_MS = 1000
 LOG_TAG = 'SMaRC Mission Control'
 # The colour a feature is drawn in: its own, or the default.
 COLOR_EXPRESSION = f'coalesce("color", \'{DEFAULT_MAP_OBJECT_COLOR}\')'
+# Marks the map-objects layer group. The Layers panel moves a dragged group by inserting
+# a copy read back from the drag data and deleting the old node, so a held group node goes
+# stale; the group is looked up by this mark whenever it is needed. The mark travels with
+# the copy, stays when the user renames the group, and is saved with the project, so a
+# saved project's group is adopted and removed on the next map object.
+MAP_OBJECTS_GROUP_PROPERTY = 'smarc_qgis_mission_control/mapObjects'
 
 
 @dataclass
@@ -61,7 +67,6 @@ class MapObjectLayers(QObject):
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self._group: QgsLayerTreeGroup | None = None
         self._layersByShape: dict[MapObjectShape, QgsVectorLayer] = {}
         self._drawn: dict[str, _DrawnMapObject] = {}
         # One timer for every object with a duration; a timer each would pile up
@@ -147,20 +152,29 @@ class MapObjectLayers(QObject):
                 qgs.removeMapLayer(layer.id())
         # A group left in the layer tree is removed during QGIS's own teardown,
         # after its layer panel is gone, and that crashes QGIS on quit (#148).
-        if self._group is not None and not sip.isdeleted(self._group):
+        # None if the user removed it, or Project > New / Exit deleted it.
+        group = self._findGroup()
+        if group is not None:
             # What is left in the group is the user's: QGIS adds a new layer next to the
             # selected one, so it lands here while one of ours is selected. Removing the
             # group would take those layers out of the project too, so they move out
             # beside it.
-            parent = self._group.parent()
-            index = parent.children().index(self._group)
-            for node in self._group.children():
+            parent = group.parent()
+            index = parent.children().index(group)
+            for node in group.children():
                 parent.insertChildNode(index, node.clone())
                 index += 1
-            parent.removeChildNode(self._group)
+            parent.removeChildNode(group)
         qgs.setDirty(wasDirty)
         self._layersByShape.clear()
-        self._group = None
+
+    def _findGroup(self) -> QgsLayerTreeGroup | None:
+        """Our layer group, wherever the user dragged it, or None."""
+        root = QgsProject.instance().layerTreeRoot()
+        for group in root.findGroups(recursive=True):
+            if group.customProperty(MAP_OBJECTS_GROUP_PROPERTY, False):
+                return group
+        return None
 
     def _geometryOf(self, mapObject: MapObject) -> QgsGeometry:
         points = [QgsPointXY(lon, lat) for lat, lon in mapObject.latLons]
@@ -196,7 +210,9 @@ class MapObjectLayers(QObject):
         return self._layersByShape[shape]
 
     def _anyLayerDeleted(self) -> bool:
-        return sip.isdeleted(self._group) or any(
+        # A group the user removed takes our layers out of the project only on the next
+        # event-loop turn, so its absence counts too.
+        return self._findGroup() is None or any(
             sip.isdeleted(layer) for layer in self._layersByShape.values()
         )
 
@@ -213,11 +229,12 @@ class MapObjectLayers(QObject):
         # Live map objects are not the user's work: adding their layers must not
         # make QGIS ask to save an otherwise untouched project on quit.
         wasDirty = qgs.isDirty()
-        self._group = qgs.layerTreeRoot().insertGroup(self._groupIndex(), self.GROUP_NAME)
+        group = qgs.layerTreeRoot().insertGroup(self._groupIndex(), self.GROUP_NAME)
+        group.setCustomProperty(MAP_OBJECTS_GROUP_PROPERTY, True)
 
-        pointLayer = self._addLayer('Point', self.POINT_LAYER_NAME, self._pointSymbol())
-        pathLayer = self._addLayer('LineString', self.PATH_LAYER_NAME, self._pathSymbol())
-        areaLayer = self._addLayer('Polygon', self.AREA_LAYER_NAME, self._areaSymbol())
+        pointLayer = self._addLayer(group, 'Point', self.POINT_LAYER_NAME, self._pointSymbol())
+        pathLayer = self._addLayer(group, 'LineString', self.PATH_LAYER_NAME, self._pathSymbol())
+        areaLayer = self._addLayer(group, 'Polygon', self.AREA_LAYER_NAME, self._areaSymbol())
         self._layersByShape = {
             MapObjectShape.POINT: pointLayer,
             MapObjectShape.PATH: pathLayer,
@@ -229,6 +246,7 @@ class MapObjectLayers(QObject):
 
     def _addLayer(
         self,
+        group: QgsLayerTreeGroup,
         geometryType: str,
         layerName: str,
         symbol: QgsSymbol,
@@ -245,7 +263,7 @@ class MapObjectLayers(QObject):
         # "temporary scratch layers will be lost" warning for them.
         layer.setCustomProperty('skipMemoryLayersCheck', 1)
         QgsProject.instance().addMapLayer(layer, False)
-        self._group.addLayer(layer)
+        group.addLayer(layer)
         return layer
 
     # The symbols' own colours are what the layer tree's legend shows; each feature
