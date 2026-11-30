@@ -180,3 +180,51 @@ def test_a_new_vehicle_starts_checked_in_the_live_view_and_shown_on_the_map(flee
     row.ui.showOnMapCheckBox.click()
     assert not _markersShown(SAM)
     assert _visibleBands() == 0
+
+
+def test_vehicles_come_back_on_the_map_when_their_layer_is_deleted(qgis_app, fleet):
+    states, manager = fleet
+    for lon in range(3):
+        states.move(SAM, float(lon), 59.0)
+    manager.onShowOnMapChanged(SAM, False)
+    states.move(LOLO, 10.0, 58.0)
+    project = QgsProject.instance()
+    project.setDirty(False)
+
+    # What Project > New and Project > Open do to every layer first.
+    project.clear()
+    # The rebuild waits for the next event-loop turn, when Project > New or Open is done.
+    qgis_app.processEvents()
+
+    # Each track starts again from where its vehicle is now.
+    assert _track(SAM) == [(2.0, True)]
+    assert _track(LOLO) == [(10.0, True)]
+    # The live view's checkboxes still say what is drawn.
+    assert not _markersShown(SAM)
+    assert _markersShown(LOLO)
+    # Our layer is not the user's work: no save prompt for it.
+    assert not project.isDirty()
+
+    # The same for a layer removed by anything else.
+    states.move(LOLO, 11.0, 58.0)
+    [layer] = project.mapLayersByName("SMaRCVehiclePositionLayer")
+    project.removeMapLayer(layer.id())
+    qgis_app.processEvents()
+
+    assert _track(LOLO) == [(11.0, True)]
+    assert not _markersShown(SAM)
+    assert not project.isDirty()
+
+
+def test_a_vehicle_that_moves_before_the_rebuild_is_drawn_once(qgis_app, fleet):
+    states, manager = fleet
+    states.move(SAM, 0.0, 59.0)
+    onePosition = _bandPoints()
+
+    QgsProject.instance().clear()
+    # MQTT can deliver while QGIS is still reading an opened project.
+    states.move(SAM, 1.0, 59.0)
+    qgis_app.processEvents()
+
+    assert _track(SAM) == [(1.0, True)]
+    assert _bandPoints() == onePosition

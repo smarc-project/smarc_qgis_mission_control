@@ -124,3 +124,15 @@ def test_live_vehicles_leave_an_untouched_project_clean(
             if isinstance(item, QgsRubberBand):
                 scene.removeItem(item)
         window.close()
+
+
+def test_unloading_after_qgis_cleared_the_project_leaves_no_layer(qgis_app, monkeypatch):
+    # Project > Exit clears the project before plugins unload, which queues a rebuild.
+    manager, window, _ = _start(monkeypatch)
+    QgsProject.instance().clear()
+
+    manager.cleanup()
+    qgis_app.processEvents()
+
+    assert not QgsProject.instance().mapLayersByName(LAYER)
+    window.close()
