@@ -1,9 +1,9 @@
 """The dock's edit button shows whether the active mission is in edit mode, whoever ended it."""
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from uuid import UUID
 
 import pytest
 from qgis.core import QgsApplication, QgsProject
@@ -22,28 +22,36 @@ def _writeMission(tmp_path: Path, name: str) -> Path:
 
 
 @pytest.fixture
-def dock(qgis_app: QgsApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def missionContext(qgis_app: QgsApplication) -> Iterator[MissionContext]:
+    context = MissionContext()
+    yield context
+    context.cleanup()
+
+
+@pytest.fixture
+def dock(
+    missionContext: MissionContext,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> MissionControlDockWidget:
     """A dock with two missions open, the second one active."""
     # The fleet's live layer waits for QGIS to finish starting, which never happens here.
     monkeypatch.setattr(fleet_map_module, "iface", SimpleNamespace(
         mainWindow=lambda: SimpleNamespace(isVisible=lambda: False),
         initializationCompleted=SimpleNamespace(connect=lambda slot: None),
     ))
-    context = MissionContext()
-    dock = MissionControlDockWidget(context, FleetContext())
-    context.loadMissionFromFile(_writeMission(tmp_path, "first"))
-    context.loadMissionFromFile(_writeMission(tmp_path, "second"))
-    yield dock
-    context.cleanup()
+    dock = MissionControlDockWidget(missionContext, FleetContext())
+    missionContext.loadMissionFromFile(_writeMission(tmp_path, "first"))
+    missionContext.loadMissionFromFile(_writeMission(tmp_path, "second"))
+    return dock
 
 
-def _missionUuid(dock: MissionControlDockWidget, index: int) -> UUID:
-    return dock.ui.missionPlanComboBox.itemData(index)
-
-
-def test_the_button_starts_and_stops_editing(dock: MissionControlDockWidget) -> None:
+def test_the_button_starts_and_stops_editing(
+    dock: MissionControlDockWidget,
+    missionContext: MissionContext,
+) -> None:
     button = dock.ui.buttonEditMissionPlan
-    doc = dock._missionContext.activeDocument()
+    doc = missionContext.activeDocument()
 
     button.click()
     assert button.isChecked()
@@ -55,23 +63,33 @@ def test_the_button_starts_and_stops_editing(dock: MissionControlDockWidget) -> 
     assert not doc.layerBridge.waypointLayer.isEditable()
 
 
-def test_the_button_is_unchecked_when_the_layer_being_edited_is_deleted(dock: MissionControlDockWidget) -> None:
+def test_the_button_is_unchecked_when_the_layer_being_edited_is_deleted(
+    dock: MissionControlDockWidget,
+    missionContext: MissionContext,
+) -> None:
     button = dock.ui.buttonEditMissionPlan
-    doc = dock._missionContext.activeDocument()
+    doc = missionContext.activeDocument()
     button.click()
 
     QgsProject.instance().removeMapLayer(doc.layerBridge.waypointLayer.id())
 
     assert not button.isChecked()
-    # The mission can be edited again from the button.
+    # The mission closes on the next turn and the other one becomes active. It can be
+    # edited from the button.
+    QgsApplication.processEvents()
+    other = missionContext.activeDocument()
+    assert other is not None and other is not doc
     button.click()
-    assert doc.layerBridge.waypointLayer.isEditable()
+    assert other.layerBridge.waypointLayer.isEditable()
 
 
-def test_the_button_is_unchecked_when_another_mission_becomes_active(dock: MissionControlDockWidget) -> None:
+def test_the_button_is_unchecked_when_another_mission_becomes_active(
+    dock: MissionControlDockWidget,
+    missionContext: MissionContext,
+) -> None:
     button = dock.ui.buttonEditMissionPlan
     button.click()
 
-    dock._missionContext.changeActiveMission(_missionUuid(dock, 0))
+    missionContext.changeActiveMission(dock.ui.missionPlanComboBox.itemData(0))
 
     assert not button.isChecked()

@@ -213,12 +213,12 @@ class MissionControlDockWidget(QgsDockWidget):
             combo.setCurrentIndex(index)
 
     @pyqtSlot(bool)
-    def onEditMissionPlanButtonClicked(self, state: bool):
+    def onEditMissionPlanButtonClicked(self, checked: bool) -> None:
         doc = self._missionContext.activeDocument()
         if doc is None:
             return
 
-        if state is True:
+        if checked:
             # Start editing
             doc.startEditing()
         else:
