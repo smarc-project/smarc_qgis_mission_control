@@ -2,7 +2,15 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from qgis.core import Qgis, QgsApplication, QgsDistanceArea, QgsPointXY, QgsProject
+from qgis.core import (
+    Qgis,
+    QgsApplication,
+    QgsDistanceArea,
+    QgsPointXY,
+    QgsProject,
+    QgsVectorLayer,
+)
+from qgis.PyQt.QtCore import QCoreApplication
 
 from src.context.FleetMapManager import FleetMapManager
 from src.context.MapObjectLayers import MapObjectLayers
@@ -263,3 +271,58 @@ def test_group_sits_just_below_the_vehicles(qgis_app):
     finally:
         mapObjects.cleanup()
         QgsProject.instance().clear()
+
+
+def _addUserLayerToGroup() -> QgsVectorLayer:
+    # Where QGIS puts a new layer while one of the map-object layers is selected
+    layer = QgsVectorLayer("point?crs=epsg:4326", "my notes", "memory")
+    QgsProject.instance().addMapLayer(layer, False)
+    _group().addLayer(layer)
+    return layer
+
+
+def test_rebuild_keeps_the_users_layer_and_replaces_ours(qgis_app):
+    QgsProject.instance().clear()
+    mapObjects = MapObjectLayers(None)
+    mapObjects.onMapObjectMessage("buoy-P", POINT)
+    userLayer = _addUserLayerToGroup()
+    [points] = QgsProject.instance().mapLayersByName("Map points")
+    QgsProject.instance().removeMapLayer(points.id())
+
+    mapObjects.onMapObjectMessage("survey-A", POLYGON)
+    # QGIS drops the layers of a removed tree node from the project on the next event-loop turn
+    QCoreApplication.processEvents()
+
+    try:
+        root = QgsProject.instance().layerTreeRoot()
+        assert QgsProject.instance().mapLayer(userLayer.id()) is userLayer
+        assert [node.name() for node in root.children()] == [
+            MapObjectLayers.GROUP_NAME,
+            "my notes",
+        ]
+        assert sorted(node.name() for node in _group().findLayers()) == [
+            "Map areas",
+            "Map paths",
+            "Map points",
+        ]
+        for name in ("Map points", "Map paths", "Map areas"):
+            assert len(QgsProject.instance().mapLayersByName(name)) == 1
+        assert set(_drawn("Map areas")) == {"survey-A"}
+    finally:
+        mapObjects.cleanup()
+        QgsProject.instance().clear()
+
+
+def test_unload_moves_the_users_layer_out_of_the_group(qgis_app):
+    QgsProject.instance().clear()
+    mapObjects = MapObjectLayers(None)
+    mapObjects.onMapObjectMessage("buoy-P", POINT)
+    userLayer = _addUserLayerToGroup()
+
+    mapObjects.cleanup()
+    QCoreApplication.processEvents()
+
+    root = QgsProject.instance().layerTreeRoot()
+    assert QgsProject.instance().mapLayer(userLayer.id()) is userLayer
+    assert [node.name() for node in root.children()] == ["my notes"]
+    QgsProject.instance().clear()
