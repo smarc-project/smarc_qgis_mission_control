@@ -191,14 +191,14 @@ class VehicleCardWidget(QWidget):
         if not signals:
             # Say why the menu is empty instead of showing nothing on a right-click.
             menu.addAction(f"{task.type} takes no signals").setEnabled(False)
+        # The officer answers ok to a pause of a paused task or a continue of a running
+        # one and changes nothing, so those are greyed out.
+        paused = task.status == PAUSED_STATUS
         for signal in signals:
             action = menu.addAction(
                 SIGNAL_ACTION_TEXT[signal],
                 lambda checked=False, signal=signal: self.taskSignalRequested.emit(task, signal),
             )
-            # The officer answers ok to a pause of a paused task or a continue of a running
-            # one and changes nothing, so those are not offered.
-            paused = task.status == PAUSED_STATUS
             if signal == TaskSignal.PAUSE:
                 action.setEnabled(not paused)
             elif signal == TaskSignal.CONTINUE:
