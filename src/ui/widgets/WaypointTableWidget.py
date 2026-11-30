@@ -62,8 +62,11 @@ class WaypointTableWidget(QWidget):
         )
 
         # Waypoint Table
+        # Each column is as wide as its header and values, so a coordinate keeps the digits
+        # that tell two waypoints apart and Tol. stays narrow. When the columns don't fit
+        # the dock, the table scrolls sideways instead of eliding them.
         self.ui.waypointTable.horizontalHeader().setSectionResizeMode(
-            QHeaderView.Stretch
+            QHeaderView.ResizeToContents
         )
         self.ui.waypointTable.verticalHeader().setSectionResizeMode(
             QHeaderView.Fixed
