@@ -37,7 +37,7 @@ class VehicleState:
     healthHeard: float = 0.0
 
     executingTasks: list[WaraPsExecutingTask] | None = None
-    tasksAvailable: list[WaraPsAvailableTask] = field(default_factory=list)
+    availableTasks: list[WaraPsAvailableTask] = field(default_factory=list)
 
     # Internal use parameters
     mapColor: QColor = field(default_factory =
@@ -199,7 +199,7 @@ class FleetState(QObject):
 
         state = self._vehicles[event.vehicleTopic]
 
-        if (event.tasksExecuting, event.tasksAvailable) != (state.executingTasks, state.tasksAvailable):
+        if (event.tasksExecuting, event.tasksAvailable) != (state.executingTasks, state.availableTasks):
             state.executingTasks = event.tasksExecuting
-            state.tasksAvailable = event.tasksAvailable
+            state.availableTasks = event.tasksAvailable
             self.vehicleUpdated.emit(event.vehicleTopic)

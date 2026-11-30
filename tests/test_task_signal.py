@@ -141,7 +141,7 @@ def test_a_refused_signal_shows_the_officers_reason(fleet):
         "response-to": sent["com-uuid"],
     }).encode())
 
-    assert fleet.warnings == ["sam1 refused $abort on “Go to dock”: task not in current tasks"]
+    assert fleet.warnings == ["sam1 refused Abort on “Go to dock”: task not in current tasks"]
 
 
 def test_an_accepted_signal_is_quiet(fleet):
@@ -197,3 +197,24 @@ def test_skip_still_sends_enough_to_the_first_task(fleet):
 
     data = fleet.client.published[-1][1]
     assert (data["command"], data["signal"], data["task-uuid"]) == ("signal-task", "$enough", str(GO_TO_DOCK))
+
+
+@pytest.mark.parametrize("status", ["aborted", "enough"])
+def test_a_task_being_stopped_takes_no_more_signals(fleet, status: str):
+    # The officer keeps it in tasks-executing until the cancel lands; a $pause then
+    # would overwrite the stop.
+    fleet.receive("tst_execution_info", _executionInfo(
+        [_available("survey", ALL_SIGNALS)],
+        [_executing(SURVEY, "survey", status, "Survey")],
+    ))
+
+    menu = _rightClickRow(fleet.card, 0)
+
+    assert [action.isEnabled() for action in menu.actions()] == [False] * 4
+
+
+def test_the_stops_say_they_end_the_tasks_mission(fleet):
+    tips = {action.text(): action.toolTip() for action in _rightClickRow(fleet.card, 1).actions()}
+
+    assert "whole mission" in tips["Abort (end as failed)"]
+    assert "whole mission" in tips["Enough (end as finished)"]

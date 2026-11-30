@@ -19,6 +19,9 @@ class TaskSignal(StrEnum):
 
 # The officer's status of a task held by $pause; only such a task takes $continue.
 PAUSED_STATUS = "paused"
+# The officer's statuses of a task it is stopping. It stays in tasks-executing until its
+# server answers the cancel, and a signal then would undo the stop ($pause) or repeat it.
+STOPPING_STATUSES = ("aborted", "enough")
 
 @dataclass
 class WaraPsAvailableTask:

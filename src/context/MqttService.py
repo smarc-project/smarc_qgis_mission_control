@@ -459,7 +459,8 @@ class MqttService(QObject):
     def onTaskSignal(self, vehicleTopic: str, task: WaraPsExecutingTask, signal: TaskSignal) -> None:
         # A task started without a description (start-task allows it) goes by its type.
         what = f'\u201c{task.description}\u201d' if task.description else task.type
-        self.publishTaskSignal(vehicleTopic, task.uuid, signal, f'{signal} on {what}')
+        # The menu's own first word for it ("Abort"), not the wire value ("$abort").
+        self.publishTaskSignal(vehicleTopic, task.uuid, signal, f'{signal.name.capitalize()} on {what}')
 
     def publishTaskSignal(
         self,

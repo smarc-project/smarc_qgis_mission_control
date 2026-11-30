@@ -8,6 +8,7 @@ from ...context.FleetState import VehicleState
 from ...domain.vehicle import vehicleName
 from ...domain.waraps import (
     PAUSED_STATUS,
+    STOPPING_STATUSES,
     TaskSignal,
     WaraPsAvailableTask,
     WaraPsExecutingTask,
@@ -17,12 +18,17 @@ from ...model.SchemaBasedModel import SchemaBasedModel
 from ..generated.VehicleCardWidgetUi import Ui_VehicleCardWidget
 from .VehicleHealthBanner import VehicleHealthBanner
 
-# Menu text for each signal. Stopping one task of a mission stops the whole mission.
-SIGNAL_ACTION_TEXT = {
+# Menu text for each signal.
+SIGNAL_MENU_TEXT = {
     TaskSignal.PAUSE: "Pause",
     TaskSignal.CONTINUE: "Continue",
     TaskSignal.ENOUGH: "Enough (end as finished)",
     TaskSignal.ABORT: "Abort (end as failed)",
+}
+# What a stop does beyond the task: the officer ends the mission a task belongs to with it.
+SIGNAL_MENU_TOOLTIP = {
+    TaskSignal.ENOUGH: "Ends the task as finished. A task of a mission ends its whole mission.",
+    TaskSignal.ABORT: "Ends the task as failed. A task of a mission fails its whole mission.",
 }
 
 
@@ -52,7 +58,7 @@ class VehicleCardWidget(QWidget):
         self.setName(vehicleName(name))
         self._name = name
         # The signals each task's server takes, from the last updateState.
-        self._tasksAvailable: list[WaraPsAvailableTask] = []
+        self._availableTasks: list[WaraPsAvailableTask] = []
         # Empty until the vehicle's mode is known; see updateState.
         self.ui.modeLabel.setText('')
 
@@ -68,9 +74,10 @@ class VehicleCardWidget(QWidget):
         )
         self.ui.taskList.setModel(self._taskListModel)
         # TODO
+
         self.ui.taskList.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.ui.taskList.customContextMenuRequested.connect(self.onTaskMenu)
-        self.ui.taskList.setToolTip("Right-click a task to pause, continue or stop it")
+        self.ui.taskList.customContextMenuRequested.connect(self.showTaskMenu)
+        self.ui.taskList.setToolTip("Right-click a task to pause, continue, abort or call it enough")
 
         # Collapse/expand the body contents
         self.ui.collapseExpandButton.clicked.connect(self.toggleCollapsed)
@@ -170,7 +177,7 @@ class VehicleCardWidget(QWidget):
 
         self._taskListModel.setItems(state.executingTasks)
         self._healthBanner.showHealth(state.health)
-        self._tasksAvailable = state.tasksAvailable
+        self._availableTasks = state.availableTasks
 
         if state.executingTasks is not None:
             if len(state.executingTasks):
@@ -181,25 +188,31 @@ class VehicleCardWidget(QWidget):
             self.ui.statusLabel.setText('Other')
 
     @pyqtSlot(QPoint)
-    def onTaskMenu(self, pos: QPoint) -> None:
+    def showTaskMenu(self, pos: QPoint) -> None:
         index = self.ui.taskList.indexAt(pos)
         if not index.isValid():
             return
         task: WaraPsExecutingTask = self._taskListModel.item(index.row())
         menu = QMenu(self.ui.taskList)
-        signals = signalsFor(task, self._tasksAvailable)
+        menu.setToolTipsVisible(True)
+        signals = signalsFor(task, self._availableTasks)
         if not signals:
             # Say why the menu is empty instead of showing nothing on a right-click.
             menu.addAction(f"{task.type} takes no signals").setEnabled(False)
         # The officer answers ok to a pause of a paused task or a continue of a running
-        # one and changes nothing, so those are greyed out.
+        # one and changes nothing, so those are greyed out, and so is all of it while the
+        # task is being stopped.
         paused = task.status == PAUSED_STATUS
+        stopping = task.status in STOPPING_STATUSES
         for signal in signals:
             action = menu.addAction(
-                SIGNAL_ACTION_TEXT[signal],
+                SIGNAL_MENU_TEXT[signal],
                 lambda checked=False, signal=signal: self.taskSignalRequested.emit(task, signal),
             )
-            if signal == TaskSignal.PAUSE:
+            action.setToolTip(SIGNAL_MENU_TOOLTIP.get(signal, ""))
+            if stopping:
+                action.setEnabled(False)
+            elif signal == TaskSignal.PAUSE:
                 action.setEnabled(not paused)
             elif signal == TaskSignal.CONTINUE:
                 action.setEnabled(paused)
