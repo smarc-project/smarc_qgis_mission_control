@@ -48,6 +48,7 @@ class MissionControlDockWidget(QgsDockWidget):
         self.ui.tabFleetControl.uploadMissionPlanRequested.connect(self.onUploadMissionPlanRequested)
         self.ui.tabFleetControl.sendMissionPlanRequested.connect(self.onSendMissionPlanRequested)
         self._fleetContext.mqtt.commandRefused.connect(self.onCommandRefused)
+        self._fleetContext.mqtt.commandFailed.connect(self.onCommandFailed)
         self.ui.tabFleetControl.abortTasksRequested.connect(
             self._fleetContext.mqtt.onAbortTasksSignal
         )
@@ -284,6 +285,11 @@ class MissionControlDockWidget(QgsDockWidget):
         # Refusals the plugin cannot predict, e.g. a mission it cannot see is still running.
         vehicleName = vehicleTopic.split('/')[-1]
         iface.messageBar().pushWarning(None, f"{vehicleName} refused {refusedWhat}: {reason}")
+
+    @pyqtSlot(str, str, str)
+    def onCommandFailed(self, vehicleTopic: str, failedWhat: str, reason: str) -> None:
+        vehicleName = vehicleTopic.split('/')[-1]
+        iface.messageBar().pushWarning(None, f"{vehicleName}'s {failedWhat} failed: {reason}")
 
     @pyqtSlot()
     def onSaveMissionPlan(self):

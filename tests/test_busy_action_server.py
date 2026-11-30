@@ -64,13 +64,17 @@ def _reply(
     comUuid: str | None,
     response: str,
     failReason: str | None = None,
+    taskUuid: str | None = None,
 ) -> bytes:
     """A reply to command comUuid; with comUuid None it has no response-to, as 1.1.2 sends
     on "running" and "finished".
 
     Its com-uuid is its own: today's officer repeats the command's, 1.1.2 need not.
+    taskUuid is the task (or tst) it is about; the officer before 1.1.2 sends none.
     """
     data = {"agent-uuid": "officer", "com-uuid": str(uuid4()), "response": response}
+    if taskUuid is not None:
+        data["task-uuid"] = taskUuid
     if comUuid is not None:
         data["response-to"] = comUuid
     if failReason is not None:
@@ -123,6 +127,9 @@ def panel(qgis_app, monkeypatch: pytest.MonkeyPatch):
     widget.abortTasksRequested.connect(mqtt.onAbortTasksSignal)
     mqtt.commandRefused.connect(
         lambda vehicleTopic, command, reason: dock.onCommandRefused(vehicleTopic, command, reason)
+    )
+    mqtt.commandFailed.connect(
+        lambda vehicleTopic, failed, reason: dock.onCommandFailed(vehicleTopic, failed, reason)
     )
 
     def receive(subtopic: str, payload: bytes) -> None:
@@ -273,6 +280,83 @@ def test_a_reply_in_either_format_shows_only_a_refusal(
     panel.receive("tst/response", _reply(comUuid, response, failReason))
 
     assert panel.warnings == warnings
+
+
+def _sentPlan(panel) -> tuple[str, str]:
+    """Upload the plan to a free vehicle: the start-tst's com-uuid and tst-uuid."""
+    panel.receive("tst_execution_info", _executionInfo([]))
+    panel.widget.ui.uploadMissionPlanButton.click()
+    [start] = panel.client.commands("start-tst")
+    return start["com-uuid"], start["tst"]["tst-uuid"]
+
+
+def _startedPlan(panel) -> tuple[str, str]:
+    """Upload the plan and have the officer start it: its com-uuid and tst-uuid."""
+    comUuid, tstUuid = _sentPlan(panel)
+    panel.receive("tst/response", _reply(None, "running", taskUuid=tstUuid))
+    return comUuid, tstUuid
+
+
+def test_a_failure_after_running_is_a_failure_of_the_task_and_the_plan(panel):
+    comUuid, tstUuid = _startedPlan(panel)
+    goToStart = str(panel.plan.tasks[0].uuid)
+    panel.receive("tst/response", _reply(None, "running", taskUuid=goToStart))
+
+    panel.receive("tst/response", _reply(comUuid, "failed", "aborted", taskUuid=goToStart))
+    panel.receive("tst/response", _reply(comUuid, "failed", "move-to: aborted", taskUuid=tstUuid))
+
+    assert panel.warnings == [
+        'sam1\'s task "Go to start" failed: aborted',
+        "sam1's mission plan failed: move-to: aborted",
+    ]
+
+
+def test_a_plan_that_finishes_is_quiet_and_no_longer_awaited(panel):
+    comUuid, tstUuid = _startedPlan(panel)
+
+    panel.receive("tst/response", _reply(None, "finished", taskUuid=tstUuid))
+    # Over is over: a late or repeated failed for it is not ours to show.
+    panel.receive("tst/response", _reply(comUuid, "failed", REASON, taskUuid=tstUuid))
+
+    assert panel.warnings == []
+
+
+def test_a_failed_before_running_is_still_a_refusal(panel):
+    comUuid, tstUuid = _sentPlan(panel)
+
+    panel.receive("tst/response", _reply(comUuid, "failed", REASON, taskUuid=tstUuid))
+
+    assert panel.warnings == [REFUSED]
+
+
+def test_running_with_response_to_ends_the_wait_like_accepted(panel):
+    comUuid, _ = _sentPlan(panel)
+    panel.receive("tst/response", _reply(comUuid, "running"))
+
+    # A later answer to the same command is no refusal: the plan already started.
+    panel.receive("tst/response", _reply(comUuid, REASON))
+
+    assert panel.warnings == []
+
+
+def test_a_task_that_finishes_leaves_its_plan_able_to_fail(panel):
+    comUuid, tstUuid = _startedPlan(panel)
+    goToStart = str(panel.plan.tasks[0].uuid)
+
+    panel.receive("tst/response", _reply(comUuid, "finished", taskUuid=goToStart))
+    panel.receive("tst/response", _reply(comUuid, "failed", "loiter: aborted", taskUuid=tstUuid))
+
+    assert panel.warnings == ["sam1's mission plan failed: loiter: aborted"]
+
+
+def test_a_running_plan_still_fails_after_its_vehicle_was_silent(panel):
+    comUuid, tstUuid = _startedPlan(panel)
+    panel.clock.now += 70
+    QTest.qWait(INACTIVE_CHECK_INTERVAL + 200)
+
+    panel.receive("tst/response", _reply(comUuid, "failed", "move-to: aborted", taskUuid=tstUuid))
+
+    assert panel.warnings == ["sam1's mission plan failed: move-to: aborted"]
 
 
 @pytest.mark.parametrize("button, clicks", [
