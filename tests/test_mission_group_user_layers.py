@@ -103,6 +103,38 @@ def test_closing_missions_moves_the_users_layer_out_of_their_group(qgis_app, tmp
     QgsProject.instance().clear()
 
 
+def test_the_users_duplicates_of_our_layers_survive_a_reload_and_a_close(
+        qgis_app, tmp_path: Path):
+    QgsProject.instance().clear()
+    context = MissionContext()
+    path = _missionFile(tmp_path)
+    context.loadMissionFromFile(path)
+    doc = next(iter(context._missionDocuments.values()))
+    group = findMissionGroup(doc.plan.uuid)
+    duplicateIds = []
+    for ours in (doc.layerBridge.waypointLayer, doc.layerBridge.tracks._layer):
+        # What Layers > Duplicate Layer does: a clone, which carries our custom properties,
+        # added next to the original
+        duplicate = ours.clone()
+        duplicate.setName(f"{ours.name()} copy")
+        QgsProject.instance().addMapLayer(duplicate, False)
+        group.insertLayer(group.children().index(group.findLayer(ours)) + 1, duplicate)
+        duplicateIds.append(duplicate.id())
+
+    context.loadMissionFromFile(path)
+    doc = context._missionDocuments[doc.plan.uuid]
+
+    assert _layerNamesInGroupOf(doc) == ["Tracks", "Tracks copy", "Waypoints", "Waypoints copy"]
+
+    context.cleanup()
+
+    for duplicateId in duplicateIds:
+        assert QgsProject.instance().mapLayer(duplicateId) is not None
+    root = QgsProject.instance().layerTreeRoot()
+    assert sorted(node.name() for node in root.children()) == ["Tracks copy", "Waypoints copy"]
+    QgsProject.instance().clear()
+
+
 def _dragInLayersPanel(node: QgsLayerTreeNode, toGroup: QgsLayerTreeGroup, row: int) -> None:
     # What the Layers panel does on a drop: the model inserts a copy of the node read back
     # from the drag data, then the view removes the dragged rows, which deletes the node.
