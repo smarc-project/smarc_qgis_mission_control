@@ -119,8 +119,10 @@ class MissionControlDockWidget(QgsDockWidget):
             QgsApplication.getThemeIcon("mActionFileSaveAs.svg")
         )
 
-        self.ui.buttonEditMissionPlan.toggled.connect(
-            self.onEditMissionPlanButtonToggled
+        # Clicks only: the button's checked state follows editModeChanged, and edit mode
+        # also ends without it (the layer is deleted, another mission becomes active).
+        self.ui.buttonEditMissionPlan.clicked.connect(
+            self.onEditMissionPlanButtonClicked
         )
         self._missionContext.editModeChanged.connect(self.onEditModeChanged)
 
@@ -184,9 +186,7 @@ class MissionControlDockWidget(QgsDockWidget):
             box.setEnabled(False)
             self.ui.buttonEditMissionPlan.setEnabled(False)
             self.ui.buttonSaveMissionPlan.setEnabled(False)
-            self.ui.buttonEditMissionPlan.blockSignals(True)
             self.ui.buttonEditMissionPlan.setChecked(False)
-            self.ui.buttonEditMissionPlan.blockSignals(False)
             self.ui.tabMissionPlan.clearMission()
         else:
             box.setCurrentIndex(box.findData(active.plan.uuid))
@@ -213,7 +213,7 @@ class MissionControlDockWidget(QgsDockWidget):
             combo.setCurrentIndex(index)
 
     @pyqtSlot(bool)
-    def onEditMissionPlanButtonToggled(self, state: bool):
+    def onEditMissionPlanButtonClicked(self, state: bool):
         doc = self._missionContext.activeDocument()
         if doc is None:
             return
@@ -245,7 +245,8 @@ class MissionControlDockWidget(QgsDockWidget):
                 elif reply is discardButton:
                     doc.stopEditing(commit = False)
                 else:
-                    # User changed their mind, restore button state
+                    # User changed their mind. The mission is still in edit mode, so no
+                    # editModeChanged comes to check the button again.
                     self.ui.buttonEditMissionPlan.setChecked(True)
                     return
             else:
@@ -254,13 +255,9 @@ class MissionControlDockWidget(QgsDockWidget):
 
     @pyqtSlot(bool)
     def onEditModeChanged(self, editMode: bool):
+        self.ui.buttonEditMissionPlan.setChecked(editMode)
         self.ui.missionPlanComboBox.setDisabled(editMode)
         self.ui.fileButtons.setDisabled(editMode)
-        # The button follows the mode. Signals stay blocked so this does not
-        # open the commit dialog.
-        self.ui.buttonEditMissionPlan.blockSignals(True)
-        self.ui.buttonEditMissionPlan.setChecked(editMode)
-        self.ui.buttonEditMissionPlan.blockSignals(False)
 
     @pyqtSlot()
     def onNewMissionPlan(self):
