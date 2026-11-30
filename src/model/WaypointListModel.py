@@ -192,3 +192,13 @@ class WaypointListModel(SchemaBasedModel):
 
         uuids = [self.item(row).uuid for row in rows]
         self._doc.deleteWaypoints(uuids)
+
+    def reorderWaypointsAtRows(self, rows: list[int], step: int) -> None:
+        if self._doc is None or self._task is None or not self._isList:
+            return
+
+        if not self.isEditable():
+            return
+
+        assert(self._fieldName is not None)
+        self._doc.reorderWaypoints(self._task.uuid, self._fieldName, rows, step)

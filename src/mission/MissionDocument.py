@@ -32,6 +32,7 @@ from .MissionUndoCommand import (
     DeleteTaskUndoCommand,
     DeleteWaypointUndoCommand,
     MissionUndoCommand,
+    ReorderWaypointUndoCommand,
     SetMissionFieldUndoCommand,
     SetTaskDescriptionUndoCommand,
     SetTaskFieldUndoCommand,
@@ -362,6 +363,28 @@ class MissionDocument(QObject):
         with self.layerBridge.customEditCommand("Delete waypoints"):
             for waypointUuid in waypointUuids:
                 self.deleteWaypoint(waypointUuid)
+
+    def reorderWaypoints(self, taskUuid: UUID, fieldName: str, indexes: list[int],
+                         step: int) -> None:
+        """Shift the waypoints at `indexes` in the task's list `step` places, as one undo step.
+
+        A negative step shifts them towards the start of the list. Raises ValueError, and
+        changes nothing, when one would leave the list.
+        """
+        task = self.index.taskByUuid(taskUuid)
+        if task is None:
+            raise ValueError(f"No task {taskUuid} in this mission")
+        count = len(getattr(task, fieldName))
+        if any(not (0 <= index < count and 0 <= index + step < count) for index in indexes):
+            raise ValueError(f"Moving waypoints {indexes} by {step} leaves a list of {count}")
+
+        with self.layerBridge.customEditCommand("Reorder waypoints"):
+            # The one in front goes first. It never jumps over one that is still to move,
+            # so a block of waypoints keeps its order.
+            for index in sorted(indexes, reverse=step > 0):
+                cmd = ReorderWaypointUndoCommand(self, task, fieldName, index, index + step)
+                self._keepalive_undo.append(cmd)
+                self.layerBridge.waypointLayer.undoStack().push(cmd)
 
     def _deleteTaskWaypointAt(self, task: Task, fieldName: str,
                               index: int) -> None:

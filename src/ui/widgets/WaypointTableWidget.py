@@ -3,7 +3,13 @@ from uuid import UUID
 
 from qgis.core import QgsApplication
 
-from qgis.PyQt.QtCore import QItemSelection, Qt, pyqtSignal, pyqtSlot
+from qgis.PyQt.QtCore import (
+    QItemSelection,
+    QItemSelectionModel,
+    Qt,
+    pyqtSignal,
+    pyqtSlot,
+)
 from qgis.PyQt.QtWidgets import QAbstractItemDelegate, QAction, QHeaderView, QWidget
 
 from ...domain.tasks import Task
@@ -94,10 +100,16 @@ class WaypointTableWidget(QWidget):
         self.ui.buttonMoveWaypointUp.setIcon(
             QgsApplication.getThemeIcon('mActionArrowUp.svg')
         )
+        self.ui.buttonMoveWaypointUp.clicked.connect(lambda: self._reorderSelectedWaypoints(-1))
         # Button "Move Down"
         self.ui.buttonMoveWaypointDown.setIcon(
             QgsApplication.getThemeIcon('mActionArrowDown.svg')
         )
+        self.ui.buttonMoveWaypointDown.clicked.connect(lambda: self._reorderSelectedWaypoints(1))
+        # Waypoints come and go without a selection change, and that changes where the
+        # selected ones can move.
+        for signal in (self._model.rowsInserted, self._model.rowsRemoved, self._model.modelReset):
+            signal.connect(self._refreshMoveUpDownEnabled)
 
     def bind(self, doc: MissionDocument, taskUuid: UUID):
         self._model.bind(doc, taskUuid, self._fieldName)
@@ -114,10 +126,7 @@ class WaypointTableWidget(QWidget):
         # Enable/disable waypoint table buttons as needed
         self.ui.buttonRemoveWaypoint.setEnabled(bool(rows))
         self.ui.buttonMoveWaypoint.setEnabled(len(rows) == 1)
-        # TODO
-        # self.ui.buttonMoveWaypointUp.setEnabled(bool(rows) and rows[0].row() > 0)
-        # self.ui.buttonMoveWaypointDown.setEnabled(bool(rows) \
-        #     and rows[-1].row() < len(self._model.items()) - 1)
+        self._refreshMoveUpDownEnabled()
 
     @pyqtSlot()
     def onEditingAboutToFinish(self):
@@ -145,6 +154,30 @@ class WaypointTableWidget(QWidget):
             self._fieldName,
             state
         )
+
+    def _selectedRows(self) -> list[int]:
+        """The selected rows, top first."""
+        return sorted(index.row() for index in self.ui.waypointTable.selectionModel().selectedRows())
+
+    @pyqtSlot()
+    def _refreshMoveUpDownEnabled(self) -> None:
+        rows = self._selectedRows()
+        self.ui.buttonMoveWaypointUp.setEnabled(bool(rows) and rows[0] > 0)
+        self.ui.buttonMoveWaypointDown.setEnabled(
+            bool(rows) and rows[-1] < self._model.rowCount() - 1)
+
+    def _reorderSelectedWaypoints(self, step: int) -> None:
+        """Shift the selected waypoints `step` rows, negative being up, and keep them selected."""
+        rows = self._selectedRows()
+        self._model.reorderWaypointsAtRows(rows, step)
+        # A move takes each row out and puts it back, which drops it from the selection.
+        # Selecting them again lets the next click move them further.
+        selection = QItemSelection()
+        for row in rows:
+            index = self._model.index(row + step, 0)
+            selection.select(index, index)
+        self.ui.waypointTable.selectionModel().select(
+            selection, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
 
     @pyqtSlot()
     def onRemoveWaypointClicked(self) -> None:
