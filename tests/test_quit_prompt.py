@@ -1,3 +1,5 @@
+from collections.abc import Iterator
+
 import pytest
 import qgis.utils
 from qgis.core import QgsApplication, QgsProject, QgsVectorLayer
@@ -17,14 +19,14 @@ class _Fleet(QObject):
     vehicleDiscovered = pyqtSignal(str)
     vehicleUpdated = pyqtSignal(str)
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self._states: dict[str, VehicleState] = {}
 
-    def vehicleState(self, topic):
+    def vehicleState(self, topic: str) -> VehicleState | None:
         return self._states.get(topic)
 
-    def move(self, topic, lon, lat):
+    def move(self, topic: str, lon: float, lat: float) -> None:
         if topic not in self._states:
             self._states[topic] = VehicleState()
             self.vehicleDiscovered.emit(topic)
@@ -33,7 +35,7 @@ class _Fleet(QObject):
         self.vehicleUpdated.emit(topic)
 
 
-def _start(monkeypatch):
+def _start(monkeypatch: pytest.MonkeyPatch) -> tuple[FleetMapManager, QMainWindow, _Fleet]:
     window = QMainWindow()
     window.show()
     monkeypatch.setattr(qgis.utils.iface, "mainWindow", lambda: window, raising=False)
@@ -42,7 +44,7 @@ def _start(monkeypatch):
 
 
 @pytest.fixture
-def appMarksChangedCanvasLayers(qgis_app):
+def appMarksChangedCanvasLayers(qgis_app: QgsApplication) -> Iterator[None]:
     """Mark the project changed whenever the canvas's layers change, as the QGIS app does."""
     canvas = qgis.utils.iface.mapCanvas()
     markDirty = lambda: QgsProject.instance().setDirty(True)
