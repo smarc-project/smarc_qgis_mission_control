@@ -19,8 +19,8 @@ if str(PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT))
 
 import pytest
-from qgis.core import QgsApplication
-from qgis.gui import QgsMapCanvas, QgsRubberBand
+from qgis.core import QgsApplication, QgsProject
+from qgis.gui import QgsLayerTreeMapCanvasBridge, QgsMapCanvas, QgsRubberBand
 from qgis.PyQt.QtCore import QObject, pyqtSignal
 from qgis.PyQt.QtGui import QFont, QFontDatabase
 from qgis.PyQt.QtWidgets import QMainWindow
@@ -29,9 +29,17 @@ from qgis.PyQt.QtWidgets import QMainWindow
 class _Iface:
     def __init__(self, canvas: QgsMapCanvas):
         self._canvas = canvas
+        # QGIS's own link that puts the layer tree's layers on the canvas, as in the app.
+        self._canvasBridge = QgsLayerTreeMapCanvasBridge(
+            QgsProject.instance().layerTreeRoot(),
+            canvas,
+        )
 
     def mapCanvas(self):
         return self._canvas
+
+    def layerTreeCanvasBridge(self) -> QgsLayerTreeMapCanvasBridge:
+        return self._canvasBridge
 
     def setActiveLayer(self, layer) -> bool:
         return True
