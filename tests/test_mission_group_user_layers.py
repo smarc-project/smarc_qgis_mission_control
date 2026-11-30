@@ -93,3 +93,23 @@ def test_closing_missions_moves_the_users_layer_out_of_their_group(qgis_app, tmp
     assert QgsProject.instance().mapLayer(userLayer.id()) is userLayer
     assert [node.name() for node in root.children()] == ["my notes"]
     QgsProject.instance().clear()
+
+
+def test_closing_a_mission_dragged_to_the_top_level_keeps_the_users_layer(
+        qgis_app, tmp_path: Path):
+    QgsProject.instance().clear()
+    context = MissionContext()
+    context.loadMissionFromFile(_missionFile(tmp_path))
+    doc = next(iter(context._missionDocuments.values()))
+    root = QgsProject.instance().layerTreeRoot()
+    missionGroup = doc.layerBridge._layerGroup
+    root.insertChildNode(0, missionGroup.clone())
+    missionGroup.parent().removeChildNode(missionGroup)
+    doc.layerBridge._layerGroup = root.findGroup(str(doc.plan.uuid))
+    userLayer = _addUserLayerToGroupOf(doc)
+
+    context.cleanup()
+
+    assert QgsProject.instance().mapLayer(userLayer.id()) is userLayer
+    assert "my notes" in [node.name() for node in root.children()]
+    QgsProject.instance().clear()

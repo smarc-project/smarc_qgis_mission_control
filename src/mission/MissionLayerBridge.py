@@ -490,12 +490,14 @@ class MissionLayerBridge(QObject):
             return
         smarcGroup = self._layerGroup.parent()
         # What is left in our group is the user's. Removing the group would take those
-        # layers out of the project too, so they move out beside the shared group.
-        smarcGroupParent = smarcGroup.parent()
-        smarcGroupIndex = smarcGroupParent.children().index(smarcGroup)
+        # layers out of the project too, so they move out beside the shared group, or
+        # beside our own group if the user dragged it to the top level.
+        topLevelNode = smarcGroup if smarcGroup.parent() is not None else self._layerGroup
+        topLevel = topLevelNode.parent()
+        index = topLevel.children().index(topLevelNode)
         for node in self._layerGroup.children():
-            smarcGroupParent.insertChildNode(smarcGroupIndex, node.clone())
-            smarcGroupIndex += 1
+            topLevel.insertChildNode(index, node.clone())
+            index += 1
         smarcGroup.removeChildNode(self._layerGroup)
         # The last mission takes the shared group with it. A group left in the layer
         # tree is removed during QGIS's own teardown, after its layer panel is gone,
