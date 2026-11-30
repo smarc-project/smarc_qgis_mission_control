@@ -20,6 +20,10 @@ from ..domain.missionplan import MissionPlan
 from ..domain.waraps import WaraPsAvailableTask, WaraPsExecutingTask
 from ..domain.waypoints import GeoPoint
 
+# Command responses that are not a refusal: WARA-PS 1.1.2's "running" and "finished",
+# and "accepted", "ok" and "pong" from officers before it.
+ACCEPTED_RESPONSES = ('accepted', 'ok', 'pong', 'running', 'finished')
+
 
 @dataclass
 class VehicleEvent:
@@ -256,17 +260,25 @@ class MqttService(QObject):
         self._commandsAwaitingReply.pop(vehicleTopic, None)
 
     def _readReply(self, vehicleTopic: str, payload: bytes) -> None:
-        """Report a refusal of one of our commands; "accepted", "ok" and "pong" stay quiet."""
+        """Report a refusal of one of our commands, with the officer's reason.
+
+        WARA-PS 1.1.2 refuses with "failed" and a fail-reason; officers before it
+        put the reason itself in the response.
+        """
         data = json.loads(payload)
         # A start-task reply has no "response", only the started task's status.
         if 'response' not in data:
             return
+        # 1.1.2 only names the command it answers on "failed", so a command it
+        # accepts stays awaited until the vehicle goes silent. A "failed" for it
+        # later is still that command failing, and the operator sees the reason.
         awaiting = self._commandsAwaitingReply.get(vehicleTopic, {})
         words = awaiting.pop(data.get('response-to'), None)
         if words is None:
             return
-        if data['response'] not in ('accepted', 'ok', 'pong'):
-            self.commandRefused.emit(vehicleTopic, words, data['response'])
+        response = data['response']
+        if response not in ACCEPTED_RESPONSES:
+            self.commandRefused.emit(vehicleTopic, words, data.get('fail-reason', response))
 
     @pyqtSlot(MissionPlan, set)
     def onPublishMissionPlan(self, plan: MissionPlan, vehicleTopics: set[str]):
