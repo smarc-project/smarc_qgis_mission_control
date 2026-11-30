@@ -14,7 +14,6 @@ from qgis.core import (
     QgsMarkerLineSymbolLayer,
     QgsPalLayerSettings,
     QgsPointXY,
-    QgsProject,
     QgsProperty,
     QgsSimpleLineSymbolLayer,
     QgsSimpleMarkerSymbolLayer,
@@ -32,6 +31,7 @@ from qgis.PyQt.QtGui import QColor
 from ..domain.missionplan import MissionPlan
 from ..domain.taskspatial import iterTaskWaypoints
 from ..domain.waypoints import Waypoint
+from .missionlayers import addMissionLayer
 
 if TYPE_CHECKING:
     # Prevent circular dependencies
@@ -236,9 +236,7 @@ class MissionTracks(QObject):
         # Make the layer use the proper renderer and labeling
         self.setActive(True)
 
-        # Register the layer with QGIS and add it to the group
-        QgsProject.instance().addMapLayer(self._layer, False)
-        layerGroup.addLayer(self._layer)
+        addMissionLayer(layerGroup, self._layer)
 
     def setActive(self, active: bool = True) -> None:
         opacity = 1.0 if active else 0.4

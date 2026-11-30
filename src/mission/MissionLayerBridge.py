@@ -31,6 +31,7 @@ from ..domain.missionplan import MissionPlan
 from ..domain.tasks import Task
 from ..domain.taskspatial import iterTaskWaypoints
 from ..domain.waypoints import Waypoint
+from .missionlayers import addMissionLayer, isMissionLayer
 from .MissionTracks import MissionTracks
 
 __all__ = ["MissionLayerBridge"]
@@ -113,9 +114,12 @@ class MissionLayerBridge(QObject):
         if layerGroup is None:
             layerGroup = smarcgroup.insertGroup(0, name)
         else:
-            # Make sure it's clear of any leftover layers
-            print(layerGroup, layerGroup.findLayers())
-            qgs.removeMapLayers([node.layer() for node in layerGroup.findLayers()])
+            # Our layers from an opened project or an earlier load of this mission.
+            # The user's own layers in the group stay where they are.
+            qgs.removeMapLayers([
+                node.layerId() for node in layerGroup.findLayers()
+                if node.layer() is not None and isMissionLayer(node.layer())
+            ])
 
         self._layerGroup = layerGroup
 
@@ -246,9 +250,7 @@ class MissionLayerBridge(QObject):
         self._activeRenderer = self._createActiveRenderer()
         self._inactiveRenderer = self._createInactiveRenderer()
 
-        # Register the layer with QGIS and add it to the group
-        QgsProject().instance().addMapLayer(self.waypointLayer, False)
-        self._layerGroup.addLayer(self.waypointLayer)
+        addMissionLayer(self._layerGroup, self.waypointLayer)
 
         #TODO auto-select/highlight newly created layer
 
@@ -487,6 +489,13 @@ class MissionLayerBridge(QObject):
             # Project > Exit closes the project, deleting our groups, before plugins unload.
             return
         smarcGroup = self._layerGroup.parent()
+        # What is left in our group is the user's. Removing the group would take those
+        # layers out of the project too, so they move out beside the shared group.
+        smarcGroupParent = smarcGroup.parent()
+        smarcGroupIndex = smarcGroupParent.children().index(smarcGroup)
+        for node in self._layerGroup.children():
+            smarcGroupParent.insertChildNode(smarcGroupIndex, node.clone())
+            smarcGroupIndex += 1
         smarcGroup.removeChildNode(self._layerGroup)
         # The last mission takes the shared group with it. A group left in the layer
         # tree is removed during QGIS's own teardown, after its layer panel is gone,
