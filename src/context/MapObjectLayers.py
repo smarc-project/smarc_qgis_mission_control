@@ -47,6 +47,10 @@ COLOR_EXPRESSION = f'coalesce("color", \'{DEFAULT_MAP_OBJECT_COLOR}\')'
 # the copy, stays when the user renames the group, and is saved with the project, so a
 # saved project's group is adopted and removed on the next map object.
 MAP_OBJECTS_GROUP_PROPERTY = 'smarc_qgis_mission_control/mapObjects'
+# Marks a layer the plugin made for map objects, apart from the user's own layers that land
+# in its group. Saved with the project too, so a saved project's empty map-object layers are
+# removed with its group instead of being moved out with the user's.
+MAP_OBJECTS_LAYER_PROPERTY = 'smarc_qgis_mission_control/mapObjectLayer'
 
 
 @dataclass
@@ -139,17 +143,20 @@ class MapObjectLayers(QObject):
         self._removeLayers()
 
     def _removeLayers(self) -> None:
-        """Take our layers and group out of the project, skipping any already deleted.
+        """Take our layers and group out of the project, also those of a saved project.
 
         The user's own layers in the group stay in the project, beside where it was.
         """
         self._drawn.clear()
         qgs = QgsProject.instance()
         wasDirty = qgs.isDirty()
-        for layer in set(self._layersByShape.values()):
-            # Removed by hand, or by Project > New / Exit before plugins unload.
-            if not sip.isdeleted(layer):
-                qgs.removeMapLayer(layer.id())
+        # Ours wherever they are; those the user removed, or Project > New / Exit deleted
+        # before plugins unload, are no longer in the project.
+        qgs.removeMapLayers([
+            layer.id()
+            for layer in qgs.mapLayers().values()
+            if layer.customProperty(MAP_OBJECTS_LAYER_PROPERTY, False)
+        ])
         # A group left in the layer tree is removed during QGIS's own teardown,
         # after its layer panel is gone, and that crashes QGIS on quit (#148).
         # None if the user removed it, or Project > New / Exit deleted it.
@@ -262,6 +269,7 @@ class MapObjectLayers(QObject):
         # Map objects come back from the broker (they are retained); skip QGIS's
         # "temporary scratch layers will be lost" warning for them.
         layer.setCustomProperty('skipMemoryLayersCheck', 1)
+        layer.setCustomProperty(MAP_OBJECTS_LAYER_PROPERTY, True)
         QgsProject.instance().addMapLayer(layer, False)
         group.addLayer(layer)
         return layer
