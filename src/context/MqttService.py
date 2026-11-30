@@ -18,7 +18,12 @@ import paho.mqtt.client as mqtt
 from ..compat import StrEnum
 from ..domain.mapobjects import mapObjectNameFromTopic
 from ..domain.missionplan import MissionPlan
-from ..domain.waraps import TaskSignal, WaraPsAvailableTask, WaraPsExecutingTask
+from ..domain.waraps import (
+    SIGNAL_WORDS,
+    TaskSignal,
+    WaraPsAvailableTask,
+    WaraPsExecutingTask,
+)
 from ..domain.waypoints import GeoPoint
 
 # Free-text responses from officers before WARA-PS 1.1.2 that are not a refusal.
@@ -459,8 +464,8 @@ class MqttService(QObject):
     def onTaskSignal(self, vehicleTopic: str, task: WaraPsExecutingTask, signal: TaskSignal) -> None:
         # A task started without a description (start-task allows it) goes by its type.
         what = f'\u201c{task.description}\u201d' if task.description else task.type
-        # The menu's own first word for it ("Abort"), not the wire value ("$abort").
-        self.publishTaskSignal(vehicleTopic, task.uuid, signal, f'{signal.name.capitalize()} on {what}')
+        # The operator's word for it ("Abort"), as the menu shows it, not the wire value ("$abort").
+        self.publishTaskSignal(vehicleTopic, task.uuid, signal, f'{SIGNAL_WORDS[signal]} on {what}')
 
     def publishTaskSignal(
         self,

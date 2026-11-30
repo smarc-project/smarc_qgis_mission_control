@@ -17,6 +17,14 @@ class TaskSignal(StrEnum):
     # Ends the task as failed. A leaf of a mission fails its whole mission with it.
     ABORT = "$abort"
 
+# The operator's word for each signal: its menu entry starts with it, its refusal names it.
+SIGNAL_WORDS = {
+    TaskSignal.PAUSE: "Pause",
+    TaskSignal.CONTINUE: "Continue",
+    TaskSignal.ENOUGH: "Enough",
+    TaskSignal.ABORT: "Abort",
+}
+
 # The officer's status of a task held by $pause; only such a task takes $continue.
 PAUSED_STATUS = "paused"
 # The officer's statuses of a task it is stopping. It stays in tasks-executing until its

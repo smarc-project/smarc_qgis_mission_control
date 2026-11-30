@@ -8,6 +8,7 @@ from ...context.FleetState import VehicleState
 from ...domain.vehicle import vehicleName
 from ...domain.waraps import (
     PAUSED_STATUS,
+    SIGNAL_WORDS,
     STOPPING_STATUSES,
     TaskSignal,
     WaraPsAvailableTask,
@@ -18,12 +19,10 @@ from ...model.SchemaBasedModel import SchemaBasedModel
 from ..generated.VehicleCardWidgetUi import Ui_VehicleCardWidget
 from .VehicleHealthBanner import VehicleHealthBanner
 
-# Menu text for each signal.
-SIGNAL_MENU_TEXT = {
-    TaskSignal.PAUSE: "Pause",
-    TaskSignal.CONTINUE: "Continue",
-    TaskSignal.ENOUGH: "Enough (end as finished)",
-    TaskSignal.ABORT: "Abort (end as failed)",
+# What a stop does to the task, after the signal's word in its menu entry.
+SIGNAL_MENU_HINT = {
+    TaskSignal.ENOUGH: " (end as finished)",
+    TaskSignal.ABORT: " (end as failed)",
 }
 # What a stop does beyond the task: the officer ends the mission a task belongs to with it.
 SIGNAL_MENU_TOOLTIP = {
@@ -206,7 +205,7 @@ class VehicleCardWidget(QWidget):
         stopping = task.status in STOPPING_STATUSES
         for signal in signals:
             action = menu.addAction(
-                SIGNAL_MENU_TEXT[signal],
+                SIGNAL_WORDS[signal] + SIGNAL_MENU_HINT.get(signal, ""),
                 lambda checked=False, signal=signal: self.taskSignalRequested.emit(task, signal),
             )
             action.setToolTip(SIGNAL_MENU_TOOLTIP.get(signal, ""))
