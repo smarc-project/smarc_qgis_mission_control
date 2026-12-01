@@ -194,9 +194,11 @@ def test_reloading_a_mission_dragged_to_the_top_level_keeps_one_group(
 
 
 def _pasteCopyAbove(group: QgsLayerTreeGroup) -> QgsLayerTreeGroup:
-    # What Copy Group then Paste Layer/Group does with the group selected: the group goes to
-    # the clipboard as a layer definition (.qlr), and loading it back gives its layers new
-    # ids and puts the copy above the selected node. Group and layer properties come along.
+    # What Copy Group then Paste Layer/Group does: the group goes to the clipboard as a layer
+    # definition (.qlr), and loading it back gives its layers new ids; group and layer
+    # properties come along. The app pastes inside a selected group (the copy then comes
+    # after the original in findGroups); this pastes above the original on purpose, so the
+    # copy comes first.
     doc = QDomDocument("qgis-layer-definition")
     exported, error = QgsLayerDefinition.exportLayerDefinition(
         doc, [group], QgsReadWriteContext())

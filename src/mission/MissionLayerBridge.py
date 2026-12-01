@@ -36,7 +36,7 @@ from .missionlayers import (
     addMissionLayer,
     findMissionGroup,
     findSharedGroup,
-    isMissionLayer,
+    missionLayerIds,
 )
 from .MissionTracks import MissionTracks
 
@@ -108,25 +108,21 @@ class MissionLayerBridge(QObject):
         )
 
     def _setupLayerGroup(self, planUuid: UUID) -> QgsLayerTreeGroup:
-        # Find or create the SMaRCMissions group at the top of the layer tree
         qgs = QgsProject.instance()
-        smarcgroup = findSharedGroup()
-        if smarcgroup is None:
-            smarcgroup = qgs.layerTreeRoot().insertGroup(0, self.SMARC_GROUP_NAME)
-            smarcgroup.setCustomProperty(SHARED_GROUP_PROPERTY, True)
+        sharedGroup = findSharedGroup()
+        if sharedGroup is None:
+            sharedGroup = qgs.layerTreeRoot().insertGroup(0, self.SMARC_GROUP_NAME)
+            sharedGroup.setCustomProperty(SHARED_GROUP_PROPERTY, True)
 
         # Find or create group for this mission plan
         layerGroup = findMissionGroup(planUuid)
         if layerGroup is None:
-            layerGroup = smarcgroup.insertGroup(0, f"{planUuid}")
+            layerGroup = sharedGroup.insertGroup(0, f"{planUuid}")
             layerGroup.setCustomProperty(MISSION_GROUP_PROPERTY, str(planUuid))
         else:
             # Our layers from an opened project or an earlier load of this mission.
             # The user's own layers in the group stay where they are.
-            qgs.removeMapLayers([
-                node.layerId() for node in layerGroup.findLayers()
-                if node.layer() is not None and isMissionLayer(node.layer())
-            ])
+            qgs.removeMapLayers(missionLayerIds(layerGroup))
 
         return layerGroup
 
@@ -496,13 +492,13 @@ class MissionLayerBridge(QObject):
         else:
             qgs.removeMapLayer(layerId)
 
-        smarcGroup = findSharedGroup()
+        sharedGroup = findSharedGroup()
         if layerGroup is not None:
             # What is left in our group is the user's. Removing the group would take those
             # layers out of the project too, so they move out beside the shared group, or
             # beside our own group if the user dragged it out of the shared group.
             parent = layerGroup.parent()
-            besideNode = smarcGroup if parent is smarcGroup else layerGroup
+            besideNode = sharedGroup if parent is sharedGroup else layerGroup
             besideParent = besideNode.parent()
             index = besideParent.children().index(besideNode)
             for node in layerGroup.children():
@@ -512,5 +508,5 @@ class MissionLayerBridge(QObject):
         # The last mission takes the shared group with it, also when the user dragged its
         # group out of it. A group left in the layer tree is removed during QGIS's own
         # teardown, after its layer panel is gone, and that crashes QGIS on quit.
-        if smarcGroup is not None and not smarcGroup.children():
-            smarcGroup.parent().removeChildNode(smarcGroup)
+        if sharedGroup is not None and not sharedGroup.children():
+            sharedGroup.parent().removeChildNode(sharedGroup)

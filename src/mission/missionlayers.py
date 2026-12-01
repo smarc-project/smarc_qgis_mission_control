@@ -10,6 +10,7 @@ __all__ = [
     "findMissionGroup",
     "findSharedGroup",
     "isMissionLayer",
+    "missionLayerIds",
 ]
 
 # Marks a mission's layer group with its plan's uuid. The Layers panel moves a dragged
@@ -44,6 +45,14 @@ def isMissionLayer(layer: QgsMapLayer) -> bool:
     return layer.customProperty(MISSION_LAYER_PROPERTY) == layer.id()
 
 
+def missionLayerIds(group: QgsLayerTreeGroup) -> list[str]:
+    """The ids of the plugin's own layers anywhere in `group`, not the user's."""
+    return [
+        node.layerId() for node in group.findLayers()
+        if node.layer() is not None and isMissionLayer(node.layer())
+    ]
+
+
 def findMissionGroup(planUuid: UUID) -> QgsLayerTreeGroup | None:
     """The layer group of the mission `planUuid`, wherever the user moved it, or None."""
     groups = [
@@ -53,8 +62,7 @@ def findMissionGroup(planUuid: UUID) -> QgsLayerTreeGroup | None:
     # A copy of the group the user pasted carries the group's mark, but its layers got new
     # ids, so they are not ours: the group that holds our layers is the original.
     for group in groups:
-        if any(node.layer() is not None and isMissionLayer(node.layer())
-               for node in group.findLayers()):
+        if missionLayerIds(group):
             return group
     # No group holds our layers when the user removed them all, so there is no telling the
     # original from a copy; the first one is taken.
