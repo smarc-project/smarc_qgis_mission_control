@@ -41,12 +41,18 @@ EXPIRY_CHECK_INTERVAL_MS = 1000
 LOG_TAG = 'SMaRC Mission Control'
 # The colour a feature is drawn in: its own, or the default.
 COLOR_EXPRESSION = f'coalesce("color", \'{DEFAULT_MAP_OBJECT_COLOR}\')'
-# Marks the map-objects layer group. The Layers panel moves a dragged group by inserting
+# Marks a map-objects layer group. The value is the agent's name, or 'Unassigned'
+# when the object named no vehicle. An empty string does not survive a drag or a
+# saved project, so the group is named and marked with that word. A vehicle whose
+# name is Unassigned is this same group. The Layers panel moves a dragged group by inserting
 # a copy read back from the drag data and deleting the old node, so a held group node goes
 # stale; the group is looked up by this mark whenever it is needed. The mark travels with
 # the copy, stays when the user renames the group, and is saved with the project, so a
 # saved project's group is adopted and removed on the next map object.
+# Earlier commits of this change set the mark to True on the one shared group. A project
+# saved then still has that group, and it is not any vehicle's.
 MAP_OBJECTS_GROUP_PROPERTY = 'smarc_qgis_mission_control/mapObjects'
+LEGACY_GROUP_MARK = True
 # Marks a layer the plugin made for map objects, apart from the user's own layers that land
 # in its group. Saved with the project too, so a saved project's empty map-object layers are
 # removed with its group instead of being moved out with the user's. The mark is the layer's
@@ -58,6 +64,8 @@ MAP_OBJECTS_LAYER_PROPERTY = 'smarc_qgis_mission_control/mapObjectLayer'
 
 @dataclass
 class _DrawnMapObject:
+    # 'Unassigned', or the agent's name. That string is the group's name and its mark.
+    owner: str
     layer: QgsVectorLayer
     fid: int
     # time.monotonic() at which it leaves the map; None stays until replaced or cleared.
@@ -65,17 +73,25 @@ class _DrawnMapObject:
 
 
 class MapObjectLayers(QObject):
-    """Draws WARA-PS map objects (points, paths, areas) on their own layers, by name."""
+    """Draws WARA-PS map objects, one layer group per vehicle.
 
-    GROUP_NAME = 'SMaRC map objects'
+    An object with no `agent` goes in the Unassigned group, which stays visible.
+    Unchecking a vehicle in the live view hides the group of that vehicle's name.
+    """
+
+    UNASSIGNED_GROUP_NAME = 'Unassigned'
     POINT_LAYER_NAME = 'Map points'
     PATH_LAYER_NAME = 'Map paths'
     AREA_LAYER_NAME = 'Map areas'
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self._layersByShape: dict[MapObjectShape, QgsVectorLayer] = {}
+        # Mark ('Unassigned', or the agent name) -> the three layers. Circle and polygon share one.
+        self._owners: dict[str, dict[MapObjectShape, QgsVectorLayer]] = {}
         self._drawn: dict[str, _DrawnMapObject] = {}
+        # Agent names whose live-view checkbox is off. Remembered before their group exists,
+        # so the first object for that vehicle arrives hidden.
+        self._hiddenAgents: set[str] = set()
         # One timer for every object with a duration; a timer each would pile up
         # when something republishes markers at a high rate.
         self._expiryTimer = QTimer(self)
@@ -102,7 +118,8 @@ class MapObjectLayers(QObject):
     def showMapObject(self, mapObject: MapObject, receivedAt: float) -> None:
         """Draw a map object, replacing the one with the same name."""
         self.removeMapObject(mapObject.name)
-        layer = self._layerFor(mapObject.shape)
+        mark = self._mark(mapObject.agent)
+        layer = self._layerFor(mark, mapObject.shape)
 
         feature = QgsFeature(layer.fields())
         feature.setGeometry(self._geometryOf(mapObject))
@@ -112,9 +129,27 @@ class MapObjectLayers(QObject):
         layer.triggerRepaint()
 
         expiresAt = receivedAt + mapObject.duration if mapObject.duration > 0 else None
-        self._drawn[mapObject.name] = _DrawnMapObject(layer, added.id(), expiresAt)
+        self._drawn[mapObject.name] = _DrawnMapObject(mark, layer, added.id(), expiresAt)
         if expiresAt is not None and not self._expiryTimer.isActive():
             self._expiryTimer.start()
+
+    @pyqtSlot(str, bool)
+    def onShowOnMapChanged(self, vehicleTopic: str, shown: bool) -> None:
+        """Hide or show the map objects that named this vehicle.
+
+        The live view speaks the vehicle's whole topic. The payload's `agent` is only
+        its name, the last segment, so that is what the group is marked with.
+        """
+        agent = vehicleTopic.rpartition('/')[2]
+        if not agent:
+            return
+        if shown:
+            self._hiddenAgents.discard(agent)
+        else:
+            self._hiddenAgents.add(agent)
+        group = self._findGroup(agent)
+        if group is not None:
+            group.setItemVisibilityChecked(shown)
 
     def removeMapObject(self, name: str) -> None:
         drawn = self._drawn.pop(name, None)
@@ -146,11 +181,12 @@ class MapObjectLayers(QObject):
         self._removeLayers()
 
     def _removeLayers(self) -> None:
-        """Take our layers and group out of the project, also those of a saved project.
+        """Take every map-objects group out of the project, also those of a saved project.
 
-        The user's own layers in the group stay in the project, beside where it was.
+        The user's own layers in a group stay in the project, beside where it was.
         """
         self._drawn.clear()
+        self._owners.clear()
         qgs = QgsProject.instance()
         wasDirty = qgs.isDirty()
         # Ours wherever they are; those the user removed, or Project > New / Exit deleted
@@ -162,29 +198,107 @@ class MapObjectLayers(QObject):
         ])
         # A group left in the layer tree is removed during QGIS's own teardown,
         # after its layer panel is gone, and that crashes QGIS on quit (#148).
-        # None if the user removed it, or Project > New / Exit deleted it.
-        group = self._findGroup()
-        if group is not None:
-            # What is left in the group is the user's: QGIS adds a new layer next to the
-            # selected one, so it lands here while one of ours is selected. Removing the
-            # group would take those layers out of the project too, so they move out
-            # beside it.
-            parent = group.parent()
-            index = parent.children().index(group)
-            for node in group.children():
-                parent.insertChildNode(index, node.clone())
-                index += 1
-            parent.removeChildNode(group)
+        # One lookup is not enough. findGroups lists a parent before a group the
+        # user dragged into it, and releasing the parent deletes that child. The
+        # clone just inserted is still marked, so look again until none are left.
+        while (groups := self._markedGroups()):
+            self._releaseGroup(groups[0])
         qgs.setDirty(wasDirty)
-        self._layersByShape.clear()
 
-    def _findGroup(self) -> QgsLayerTreeGroup | None:
-        """Our layer group, wherever the user dragged it, or None."""
+    def _markedGroups(self) -> list[QgsLayerTreeGroup]:
+        """Every map-objects group, including one saved before groups were per vehicle."""
+        root = QgsProject.instance().layerTreeRoot()
+        return [group for group in root.findGroups(recursive=True) if self._isMarkedGroup(group)]
+
+    def _mark(self, agent: str | None) -> str:
+        """The group's name and its mark. No agent is the Unassigned group."""
+        return agent if agent else self.UNASSIGNED_GROUP_NAME
+
+    def _findGroup(self, mark: str) -> QgsLayerTreeGroup | None:
+        """That group, wherever the user dragged it, or None."""
         root = QgsProject.instance().layerTreeRoot()
         for group in root.findGroups(recursive=True):
-            if group.customProperty(MAP_OBJECTS_GROUP_PROPERTY, False):
+            if group.customProperty(MAP_OBJECTS_GROUP_PROPERTY, None) == mark:
                 return group
         return None
+
+    def _releaseGroup(self, group: QgsLayerTreeGroup) -> None:
+        """Remove the group. Layers of the user's that landed in it move out beside it.
+
+        QGIS adds a new layer next to the selected one, so a user's layer lands here
+        while one of ours is selected. Removing the group would take it out of the
+        project too.
+        """
+        # Releasing a parent already deleted a group that was dragged into it.
+        if sip.isdeleted(group):
+            return
+        parent = group.parent()
+        if parent is None or sip.isdeleted(parent):
+            return
+        index = parent.children().index(group)
+        for node in list(group.children()):
+            parent.insertChildNode(index, node.clone())
+            index += 1
+        parent.removeChildNode(group)
+
+    def _dropLegacyGroups(self) -> None:
+        """Drop the single shared group this change used to make (mark True)."""
+        root = QgsProject.instance().layerTreeRoot()
+        legacy = [
+            group for group in root.findGroups(recursive=True)
+            if group.customProperty(MAP_OBJECTS_GROUP_PROPERTY, None) is LEGACY_GROUP_MARK
+        ]
+        if not legacy:
+            return
+        qgs = QgsProject.instance()
+        wasDirty = qgs.isDirty()
+        for group in legacy:
+            qgs.removeMapLayers(self._ourLayerIds(group))
+            self._releaseGroup(group)
+        qgs.setDirty(wasDirty)
+
+    def _isMarkedGroup(self, group: QgsLayerTreeGroup) -> bool:
+        mark = group.customProperty(MAP_OBJECTS_GROUP_PROPERTY, None)
+        return isinstance(mark, str) or mark is LEGACY_GROUP_MARK
+
+    def _ourLayerIds(self, group: QgsLayerTreeGroup) -> list[str]:
+        """Our layers in this group, not those of a map-objects group dragged inside it."""
+        ids = []
+        for node in group.children():
+            if isinstance(node, QgsLayerTreeGroup):
+                # That group is removed on its own. Taking its layers here would
+                # delete them and leave the empty group behind.
+                if not self._isMarkedGroup(node):
+                    ids.extend(self._ourLayerIds(node))
+                continue
+            layer = node.layer()
+            if (
+                layer is not None
+                and not sip.isdeleted(layer)
+                and layer.customProperty(MAP_OBJECTS_LAYER_PROPERTY) == layer.id()
+            ):
+                ids.append(layer.id())
+        return ids
+
+    def _dropOwner(self, mark: str) -> None:
+        """Forget this group's drawings and take it out, keeping the user's layers."""
+        for name, drawn in list(self._drawn.items()):
+            if drawn.owner == mark:
+                del self._drawn[name]
+        layers = self._owners.pop(mark, {})
+        group = self._findGroup(mark)
+        qgs = QgsProject.instance()
+        wasDirty = qgs.isDirty()
+        layerIds = [
+            layer.id() for layer in layers.values() if not sip.isdeleted(layer)
+        ]
+        if group is not None:
+            layerIds.extend(self._ourLayerIds(group))
+        if layerIds:
+            qgs.removeMapLayers(list(dict.fromkeys(layerIds)))
+        if group is not None and not sip.isdeleted(group):
+            self._releaseGroup(group)
+        qgs.setDirty(wasDirty)
 
     def _geometryOf(self, mapObject: MapObject) -> QgsGeometry:
         points = [QgsPointXY(lon, lat) for lat, lon in mapObject.latLons]
@@ -209,21 +323,24 @@ class MapObjectLayers(QObject):
             for corner in range(CIRCLE_SEGMENTS + 1)
         ]
 
-    def _layerFor(self, shape: MapObjectShape) -> QgsVectorLayer:
-        # Made on the first map object, so a session without any adds no empty
-        # layers, and nothing is added before QGIS has finished starting.
+    def _layerFor(self, mark: str, shape: MapObjectShape) -> QgsVectorLayer:
+        # Made on the first object for that group, so a session without any adds no
+        # empty layers, and nothing is added before QGIS has finished starting.
         # Made again if the user removed any of them or started a new project;
-        # what was drawn is gone then, and comes back as it is sent again.
-        if not self._layersByShape or self._anyLayerDeleted():
-            self._removeLayers()
-            self._setupLayers()
-        return self._layersByShape[shape]
+        # what was drawn for that group is gone then, and comes back as it is sent again.
+        self._dropLegacyGroups()
+        layers = self._owners.get(mark)
+        if layers is None or self._ownerBroken(mark):
+            self._dropOwner(mark)
+            self._setupOwner(mark)
+            layers = self._owners[mark]
+        return layers[shape]
 
-    def _anyLayerDeleted(self) -> bool:
+    def _ownerBroken(self, mark: str) -> bool:
         # A group the user removed takes our layers out of the project only on the next
         # event-loop turn, so its absence counts too.
-        return self._findGroup() is None or any(
-            sip.isdeleted(layer) for layer in self._layersByShape.values()
+        return self._findGroup(mark) is None or any(
+            sip.isdeleted(layer) for layer in self._owners[mark].values()
         )
 
     def _groupIndex(self) -> int:
@@ -234,18 +351,21 @@ class MapObjectLayers(QObject):
                 return index + 1
         return 0
 
-    def _setupLayers(self) -> None:
+    def _setupOwner(self, mark: str) -> None:
         qgs = QgsProject.instance()
         # Live map objects are not the user's work: adding their layers must not
         # make QGIS ask to save an otherwise untouched project on quit.
         wasDirty = qgs.isDirty()
-        group = qgs.layerTreeRoot().insertGroup(self._groupIndex(), self.GROUP_NAME)
-        group.setCustomProperty(MAP_OBJECTS_GROUP_PROPERTY, True)
+        group = qgs.layerTreeRoot().insertGroup(self._groupIndex(), mark)
+        group.setCustomProperty(MAP_OBJECTS_GROUP_PROPERTY, mark)
+        # Hidden when the live view has unchecked a vehicle of this name. Unassigned
+        # is in that set only when a vehicle is itself named Unassigned.
+        group.setItemVisibilityChecked(mark not in self._hiddenAgents)
 
         pointLayer = self._addLayer(group, 'Point', self.POINT_LAYER_NAME, self._pointSymbol())
         pathLayer = self._addLayer(group, 'LineString', self.PATH_LAYER_NAME, self._pathSymbol())
         areaLayer = self._addLayer(group, 'Polygon', self.AREA_LAYER_NAME, self._areaSymbol())
-        self._layersByShape = {
+        self._owners[mark] = {
             MapObjectShape.POINT: pointLayer,
             MapObjectShape.PATH: pathLayer,
             MapObjectShape.POLYGON: areaLayer,
