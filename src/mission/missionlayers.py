@@ -5,8 +5,10 @@ from qgis.core import QgsLayerTreeGroup, QgsMapLayer, QgsProject
 __all__ = [
     "MISSION_GROUP_PROPERTY",
     "MISSION_LAYER_PROPERTY",
+    "SHARED_GROUP_PROPERTY",
     "addMissionLayer",
     "findMissionGroup",
+    "findSharedGroup",
     "isMissionLayer",
 ]
 
@@ -24,6 +26,11 @@ MISSION_GROUP_PROPERTY = "smarc_qgis_mission_control/missionPlan"
 # Layer copies custom properties to a clone with a new id, and that copy is the user's. A
 # saved project keeps layer ids, so its layers still match.
 MISSION_LAYER_PROPERTY = "smarc_qgis_mission_control/missionLayer"
+
+# Marks the group that holds the missions' groups (named SMaRCMissions when we make it).
+# The user may rename it; looked up by name, the next load would make a second one, and
+# the renamed one would be left empty in the layer tree, which crashes QGIS on quit.
+SHARED_GROUP_PROPERTY = "smarc_qgis_mission_control/sharedGroup"
 
 
 def addMissionLayer(group: QgsLayerTreeGroup, layer: QgsMapLayer) -> None:
@@ -52,3 +59,11 @@ def findMissionGroup(planUuid: UUID) -> QgsLayerTreeGroup | None:
     # No group holds our layers when the user removed them all, so there is no telling the
     # original from a copy; the first one is taken.
     return groups[0] if groups else None
+
+
+def findSharedGroup() -> QgsLayerTreeGroup | None:
+    """The group that holds the missions' groups, whatever the user named it, or None."""
+    for group in QgsProject.instance().layerTreeRoot().findGroups(recursive=True):
+        if group.customProperty(SHARED_GROUP_PROPERTY, False):
+            return group
+    return None
