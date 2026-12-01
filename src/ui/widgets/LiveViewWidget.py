@@ -147,12 +147,11 @@ class LiveViewWidget(QWidget):
             widget.mapColorChanged.connect(
                 self._fleetContext.mapManager.onMapColorChanged
             )
+            # The vehicle group holds the marker, the track and the map objects,
+            # so this one checkbox hides all of them. Unchecking the map-objects
+            # group as well would clear its own box while the marker's stayed ticked.
             widget.showOnMapChanged.connect(
                 self._fleetContext.mapManager.onShowOnMapChanged
-            )
-            # The same checkbox hides that vehicle's map objects.
-            widget.showOnMapChanged.connect(
-                self._fleetContext.mapObjects.onShowOnMapChanged
             )
             widget.lookAtRequested.connect(
                 self._fleetContext.mapManager.onLookAtRequested

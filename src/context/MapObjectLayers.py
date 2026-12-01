@@ -64,7 +64,8 @@ MAP_OBJECTS_LAYER_PROPERTY = 'smarc_qgis_mission_control/mapObjectLayer'
 
 @dataclass
 class _DrawnMapObject:
-    # 'Unassigned', or the agent's name. That string is the group's name and its mark.
+    # The mark: 'Unassigned', or the agent's name. Inside a vehicle the group is
+    # titled "Map objects"; this string is only the mark.
     owner: str
     layer: QgsVectorLayer
     fid: int

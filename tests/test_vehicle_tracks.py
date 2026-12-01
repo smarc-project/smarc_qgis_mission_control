@@ -1,5 +1,6 @@
 import pytest
 import qgis.utils
+from qgis.core import QgsProject
 
 from qgis.PyQt.QtCore import QObject, pyqtSignal
 from qgis.PyQt.QtWidgets import QMainWindow
@@ -68,12 +69,62 @@ def test_a_vehicle_is_a_group_under_the_mother(fleet):
 
     mother = manager.findMother()
     assert mother.name() == "SMaRCVehicleLayer"
-    [vehicle] = [child for child in mother.children() if child.name() == "sam1_simulation"]
+    [vehicle] = [child for child in mother.children() if child.name() == "sam1 (simulation)"]
     assert [child.name() for child in vehicle.children()] == ["Position marker", "Track"]
     for child in vehicle.children():
         layer = child.layer()
         assert layer.customProperty("skipMemoryLayersCheck")
         assert not layer.flags() & layer.LayerFlag.Removable
+
+
+def test_a_repeated_position_still_updates_the_marker(fleet):
+    states, manager = fleet
+    states.move(SAM, 0.0, 59.0)
+    state = states.vehicleState(SAM)
+    state.heading = 45.0
+    states.vehicleUpdated.emit(SAM)
+
+    vehicle = manager._vehicles[SAM]
+    feature = vehicle.positionLayer.getFeature(vehicle.positionFid)
+    assert feature["heading"] == 45.0
+    assert len(vehicle.points) == 1
+
+
+def test_a_new_project_draws_the_marker_again(fleet):
+    states, manager = fleet
+    states.move(SAM, 0.0, 59.0)
+    QgsProject.instance().clear()
+    states.move(SAM, 1.0, 59.0)
+
+    vehicle = manager._vehicles[SAM]
+    assert vehicle.positionFid is not None
+    assert len(list(vehicle.positionLayer.getFeatures())) == 1
+
+
+def test_a_repeated_position_after_a_new_project_keeps_the_track(fleet):
+    states, manager = fleet
+    states.move(SAM, 0.0, 59.0)
+    states.move(SAM, 1.0, 59.0)
+    QgsProject.instance().clear()
+    states.vehicleUpdated.emit(SAM)
+
+    vehicle = manager._vehicles[SAM]
+    line = vehicle.trackLayer.getFeature(vehicle.trackFid).geometry().asPolyline()
+    assert len(line) == 2
+    assert len(vehicle.points) == 2
+
+
+def test_a_saved_project_does_not_grow_a_second_vehicle_group(fleet, tmp_path):
+    states, manager = fleet
+    states.move(SAM, 0.0, 59.0)
+    path = tmp_path / "vehicles.qgz"
+    assert QgsProject.instance().write(str(path))
+    QgsProject.instance().clear()
+    assert QgsProject.instance().read(str(path))
+    states.move(SAM, 1.0, 59.0)
+
+    names = [child.name() for child in manager.findMother().children()]
+    assert names.count("sam1 (simulation)") == 1
 
 
 def test_track_keeps_only_the_newest_positions(fleet):
