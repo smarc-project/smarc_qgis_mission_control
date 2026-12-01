@@ -2,6 +2,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+import qgis.utils
 from qgis.core import (
     Qgis,
     QgsApplication,
@@ -14,9 +15,18 @@ from qgis.core import (
     QgsVectorLayer,
 )
 
-from qgis.PyQt.QtCore import QCoreApplication, QModelIndex, QPersistentModelIndex, Qt
+from qgis.PyQt.QtCore import (
+    QCoreApplication,
+    QModelIndex,
+    QObject,
+    QPersistentModelIndex,
+    Qt,
+    pyqtSignal,
+)
+from qgis.PyQt.QtWidgets import QMainWindow
 
 from src.context.FleetMapManager import FleetMapManager
+from src.context.FleetState import VehicleState
 from src.context.MapObjectLayers import (
     MAP_OBJECTS_GROUP_PROPERTY,
     MapObjectLayers,
@@ -51,6 +61,7 @@ def mapObjects(qgis_app):
     layers = MapObjectLayers(None)
     yield layers
     layers.cleanup()
+    QgsProject.instance().clear()
 
 
 def _drawn(layerName: str, groupName: str = MapObjectLayers.UNASSIGNED_GROUP_NAME) -> dict[str, object]:
@@ -254,8 +265,8 @@ def test_new_project_and_removed_group_are_survived(mapObjects):
     mapObjects.onMapObjectMessage("transit-R", LINE)
     assert set(_drawn("Map paths")) == {"transit-R"}
 
-    root = QgsProject.instance().layerTreeRoot()
-    root.removeChildNode(_group())
+    group = _group()
+    group.parent().removeChildNode(group)
     mapObjects.onMapObjectMessage("buoy-P", POINT)
     assert set(_drawn("Map points")) == {"buoy-P"}
     assert _drawn("Map paths") == {}
@@ -274,22 +285,21 @@ def test_unload_after_user_removed_one_layer_leaves_nothing(qgis_app):
         assert QgsProject.instance().mapLayersByName(name) == []
 
 
-def test_group_sits_just_below_the_vehicles(qgis_app):
-    from qgis.core import QgsVectorLayer
+def test_unassigned_sits_in_the_vehicle_group(qgis_app):
     QgsProject.instance().clear()
     root = QgsProject.instance().layerTreeRoot()
     root.insertGroup(0, "SMaRCMissions")
-    vehicles = QgsVectorLayer("point?crs=epsg:4326", FleetMapManager.LAYER_NAME, "memory")
-    QgsProject.instance().addMapLayer(vehicles, False)
-    root.insertLayer(0, vehicles)
 
     mapObjects = MapObjectLayers(None)
     mapObjects.onMapObjectMessage("buoy-P", POINT)
     try:
         assert [node.name() for node in root.children()] == [
             FleetMapManager.LAYER_NAME,
-            MapObjectLayers.UNASSIGNED_GROUP_NAME,
             "SMaRCMissions",
+        ]
+        mother = FleetMapManager.findMother()
+        assert [node.name() for node in mother.children()] == [
+            MapObjectLayers.UNASSIGNED_GROUP_NAME,
         ]
     finally:
         mapObjects.cleanup()
@@ -319,9 +329,11 @@ def test_rebuild_keeps_the_users_layer_and_replaces_ours(qgis_app):
     try:
         root = QgsProject.instance().layerTreeRoot()
         assert QgsProject.instance().mapLayer(userLayer.id()) is userLayer
-        assert [node.name() for node in root.children()] == [
-            MapObjectLayers.UNASSIGNED_GROUP_NAME,
+        mother = FleetMapManager.findMother()
+        assert [node.name() for node in root.children()] == [FleetMapManager.LAYER_NAME]
+        assert [node.name() for node in mother.children()] == [
             "my notes",
+            MapObjectLayers.UNASSIGNED_GROUP_NAME,
         ]
         assert sorted(node.name() for node in _group().findLayers()) == [
             "Map areas",
@@ -396,7 +408,10 @@ def test_a_dragged_group_is_kept_and_removed_on_unload(qgis_app):
     mapObjects.onMapObjectMessage("survey-A", POLYGON)
     QCoreApplication.processEvents()
 
-    assert [node.name() for node in root.children()] == [MapObjectLayers.UNASSIGNED_GROUP_NAME]
+    assert [node.name() for node in root.children()] == [
+        MapObjectLayers.UNASSIGNED_GROUP_NAME,
+        FleetMapManager.LAYER_NAME,
+    ]
     assert sorted(node.name() for node in _group().findLayers()) == [
         "Map areas",
         "Map paths",
@@ -429,9 +444,11 @@ def test_a_saved_projects_group_is_replaced_and_the_users_layer_kept(qgis_app, t
 
     try:
         root = QgsProject.instance().layerTreeRoot()
-        assert [node.name() for node in root.children()] == [
-            MapObjectLayers.UNASSIGNED_GROUP_NAME,
+        mother = FleetMapManager.findMother()
+        assert [node.name() for node in root.children()] == [FleetMapManager.LAYER_NAME]
+        assert [node.name() for node in mother.children()] == [
             "my notes",
+            MapObjectLayers.UNASSIGNED_GROUP_NAME,
         ]
         for name in ("Map points", "Map paths", "Map areas"):
             assert len(QgsProject.instance().mapLayersByName(name)) == 1
@@ -447,6 +464,71 @@ def _point(agent: str | None = None) -> bytes:
     if agent is not None:
         fields["agent"] = agent
     return _payload(**fields)
+
+
+def test_a_second_vehicle_with_the_same_name_releases_the_objects(qgis_app, monkeypatch):
+    window = QMainWindow()
+    window.show()
+    monkeypatch.setattr(qgis.utils.iface, "mainWindow", lambda: window, raising=False)
+
+    class Fleet(QObject):
+        vehicleDiscovered = pyqtSignal(str)
+        vehicleUpdated = pyqtSignal(str)
+
+        def __init__(self):
+            super().__init__()
+            self._states: dict[str, VehicleState] = {}
+
+        def vehicleState(self, topic: str):
+            return self._states.get(topic)
+
+        def discover(self, topic: str) -> None:
+            self._states[topic] = VehicleState()
+            self.vehicleDiscovered.emit(topic)
+
+    fleet = Fleet()
+    manager = FleetMapManager(fleet, None)
+    layers = MapObjectLayers(None)
+    manager.vehicleDiscovered.connect(layers.moveObjectsUnderVehicle)
+    real = "waraps/unit/subsurface/real/sam1"
+    sim = "waraps/unit/subsurface/simulation/sam1"
+    try:
+        layers.onMapObjectMessage("buoy-P", _point("sam1"))
+        fleet.discover(real)
+        assert _group("Map objects").parent().name() == "sam1_real"
+        fleet.discover(sim)
+        assert _group("sam1").parent() == FleetMapManager.findMother()
+        assert set(_drawn("Map points", "sam1")) == {"buoy-P"}
+    finally:
+        layers.cleanup()
+        manager.cleanup()
+        window.close()
+        QgsProject.instance().clear()
+
+
+def test_an_agents_objects_move_under_its_vehicle(qgis_app):
+    from src.context.FleetMapManager import VEHICLE_PROPERTY
+
+    QgsProject.instance().clear()
+    mapObjects = MapObjectLayers(None)
+    mapObjects.onMapObjectMessage("buoy-P", _point("sam1"))
+    mapObjects.onMapObjectMessage("transit-R", LINE)
+    mother = FleetMapManager.ensureMother()
+    vehicle = mother.addGroup("sam1_real")
+    vehicle.setCustomProperty(VEHICLE_PROPERTY, "waraps/unit/subsurface/real/sam1")
+    mapObjects.moveObjectsUnderVehicle("waraps/unit/subsurface/real/sam1")
+    try:
+        assert [node.name() for node in vehicle.children()] == ["Map objects"]
+        assert [node.name() for node in _group("Map objects").children()] == [
+            "Map points",
+            "Map paths",
+            "Map areas",
+        ]
+        assert set(_drawn("Map points", "Map objects")) == {"buoy-P"}
+        assert set(_drawn("Map paths")) == {"transit-R"}
+    finally:
+        mapObjects.cleanup()
+        QgsProject.instance().clear()
 
 
 def test_each_vehicle_gets_its_own_group(mapObjects):
@@ -525,7 +607,7 @@ def test_rebuilding_a_group_keeps_one_dragged_inside_it(mapObjects):
 
     assert set(_drawn("Map points", "sam1")) == {"buoy-P"}
     assert set(_drawn("Map areas")) == {"survey-A"}
-    assert _group("sam1").parent() == QgsProject.instance().layerTreeRoot()
+    assert _group("sam1").parent() == FleetMapManager.findMother()
 
 
 def test_cleanup_after_one_group_is_dragged_into_another(mapObjects):

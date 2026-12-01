@@ -1,7 +1,5 @@
 import pytest
 import qgis.utils
-from qgis.core import QgsProject
-from qgis.gui import QgsRubberBand
 
 from qgis.PyQt.QtCore import QObject, pyqtSignal
 from qgis.PyQt.QtWidgets import QMainWindow
@@ -42,26 +40,40 @@ def fleet(qgis_app, monkeypatch):
     manager = FleetMapManager(fleet, None)
     yield fleet, manager
     manager.cleanup()
-    # The plugin's unload takes the track lines off the canvas; do the same here.
-    scene = qgis.utils.iface.mapCanvas().scene()
-    for item in scene.items():
-        if isinstance(item, QgsRubberBand):
-            scene.removeItem(item)
     window.close()
 
 
-def _track(topic):
-    [layer] = QgsProject.instance().mapLayersByName("SMaRCVehiclePositionLayer")
-    feats = [f for f in layer.getFeatures() if f["vehicle-name"] == topic]
-    feats.sort(key=lambda f: f.id())
-    return [(f.geometry().asPoint().x() - 11.0, f["is-current"]) for f in feats]
+def _track(manager, topic):
+    """(easting, is the current position) from the track line and the marker."""
+    vehicle = manager._vehicles[topic]
+    [marker] = list(vehicle.positionLayer.getFeatures())
+    markerX = marker.geometry().asPoint().x()
+    if vehicle.trackFid is None:
+        return [(markerX - 11.0, True)]
+    line = vehicle.trackLayer.getFeature(vehicle.trackFid).geometry().asPolyline()
+    return [(point.x() - 11.0, point.x() == markerX) for point in line]
 
 
-def _bandPoints():
-    """Vertices of the one vehicle's track line on the canvas."""
-    scene = qgis.utils.iface.mapCanvas().scene()
-    [band] = [i for i in scene.items() if isinstance(i, QgsRubberBand)]
-    return band.numberOfVertices()
+def _lineVertices(manager, topic):
+    """Vertices of that vehicle's track line. One position is only the marker."""
+    vehicle = manager._vehicles[topic]
+    if vehicle.trackFid is None:
+        return 0
+    return len(vehicle.trackLayer.getFeature(vehicle.trackFid).geometry().asPolyline())
+
+
+def test_a_vehicle_is_a_group_under_the_mother(fleet):
+    states, manager = fleet
+    states.move(SAM, 0.0, 59.0)
+
+    mother = manager.findMother()
+    assert mother.name() == "SMaRCVehicleLayer"
+    [vehicle] = [child for child in mother.children() if child.name() == "sam1_simulation"]
+    assert [child.name() for child in vehicle.children()] == ["Position marker", "Track"]
+    for child in vehicle.children():
+        layer = child.layer()
+        assert layer.customProperty("skipMemoryLayersCheck")
+        assert not layer.flags() & layer.LayerFlag.Removable
 
 
 def test_track_keeps_only_the_newest_positions(fleet):
@@ -70,8 +82,8 @@ def test_track_keeps_only_the_newest_positions(fleet):
     for lon in range(5):
         states.move(SAM, float(lon), 59.0)
 
-    assert _track(SAM) == [(2.0, False), (3.0, False), (4.0, True)]
-    assert _bandPoints() == 3
+    assert _track(manager, SAM) == [(2.0, False), (3.0, False), (4.0, True)]
+    assert _lineVertices(manager, SAM) == 3
 
 
 def test_lowering_the_length_trims_existing_tracks_and_zero_keeps_all(fleet):
@@ -79,12 +91,12 @@ def test_lowering_the_length_trims_existing_tracks_and_zero_keeps_all(fleet):
     manager.setTrackLength(0)
     for lon in range(6):
         states.move(SAM, float(lon), 59.0)
-    assert len(_track(SAM)) == 6
+    assert len(_track(manager, SAM)) == 6
 
     manager.setTrackLength(2)
 
-    assert _track(SAM) == [(4.0, False), (5.0, True)]
-    assert _bandPoints() == 2
+    assert _track(manager, SAM) == [(4.0, False), (5.0, True)]
+    assert _lineVertices(manager, SAM) == 2
 
 
 def test_each_vehicle_has_its_own_limit(fleet):
@@ -94,8 +106,8 @@ def test_each_vehicle_has_its_own_limit(fleet):
         states.move(SAM, float(lon), 59.0)
     states.move(LOLO, 10.0, 58.0)
 
-    assert [x for x, _ in _track(SAM)] == [2.0, 3.0]
-    assert _track(LOLO) == [(10.0, True)]
+    assert [x for x, _ in _track(manager, SAM)] == [2.0, 3.0]
+    assert _track(manager, LOLO) == [(10.0, True)]
 
 
 def test_track_restarts_cleanly_after_clear(fleet):
@@ -108,5 +120,5 @@ def test_track_restarts_cleanly_after_clear(fleet):
     for lon in (7.0, 8.0, 9.0):
         states.move(SAM, lon, 59.0)
 
-    assert _track(SAM) == [(8.0, False), (9.0, True)]
-    assert _bandPoints() == 2
+    assert _track(manager, SAM) == [(8.0, False), (9.0, True)]
+    assert _lineVertices(manager, SAM) == 2

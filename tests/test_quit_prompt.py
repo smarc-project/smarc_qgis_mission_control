@@ -6,8 +6,6 @@ from qgis.PyQt.QtWidgets import QMainWindow
 
 from src.context.FleetMapManager import FleetMapManager
 
-LAYER = "SMaRCVehiclePositionLayer"
-
 
 class _Fleet(QObject):
     vehicleDiscovered = pyqtSignal(str)
@@ -31,9 +29,7 @@ def test_adding_the_vehicle_layer_leaves_an_untouched_project_clean(qgis_app, mo
     manager, window = _start(monkeypatch)
     try:
         assert not project.isDirty()
-        [layer] = project.mapLayersByName(LAYER)
-        # QGIS skips its "temporary scratch layers will be lost" warning for this layer.
-        assert layer.customProperty("skipMemoryLayersCheck")
+        assert FleetMapManager.findMother() is not None
     finally:
         manager.cleanup()
         window.close()
