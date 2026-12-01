@@ -4,7 +4,7 @@ from qgis.core import QgsApplication
 from qgis.gui import QgsDockWidget
 from qgis.utils import iface
 
-from qgis.PyQt.QtCore import QCoreApplication, pyqtSlot
+from qgis.PyQt.QtCore import QCoreApplication, QSignalBlocker, pyqtSlot
 from qgis.PyQt.QtWidgets import QDialog, QFileDialog, QMessageBox, QWidget
 
 from ...context.FleetContext import FleetContext
@@ -72,6 +72,7 @@ class MissionControlDockWidget(QgsDockWidget):
         self._missionContext.activeMissionChanged.connect(
             self.ui.tabMissionPlan.onActiveMissionChanged
         )
+        self._missionContext.activeMissionChanged.connect(self._selectActiveMission)
         # self._missionContext.loadMissionPlanFromFile(
         #     '/opt/workspace/references/mission-plans/seq-go_out_and_loiter.json'
         # )
@@ -153,6 +154,15 @@ class MissionControlDockWidget(QgsDockWidget):
         index = self.ui.missionPlanComboBox.count() - 1
         self.ui.missionPlanComboBox.setCurrentIndex(index)
 
+    @pyqtSlot(MissionDocument)
+    def _selectActiveMission(self, doc: MissionDocument) -> None:
+        # Opening a mission that is already open makes it active without going through
+        # the list, so the list follows here. Blocked, since selecting an entry switches.
+        combo = self.ui.missionPlanComboBox
+        index = next(i for i in range(combo.count()) if combo.itemData(i) == doc.plan.uuid)
+        with QSignalBlocker(combo):
+            combo.setCurrentIndex(index)
+
     @pyqtSlot(bool)
     def onEditMissionPlanButtonToggled(self, state: bool):
         doc = self._missionContext.activeDocument()
@@ -223,7 +233,12 @@ class MissionControlDockWidget(QgsDockWidget):
             return
 
         for file in dialog.selectedFiles():
-            self._missionContext.loadMissionFromFile(file)
+            if not self._missionContext.loadMissionFromFile(file):
+                doc = self._missionContext.activeDocument()
+                iface.messageBar().pushInfo(
+                    None,
+                    f'Mission "{doc.path.stem}" is already open, so the file was not loaded.',
+                )
 
     @pyqtSlot(set)
     def onUploadMissionPlanRequested(self, receivers: set[str]) -> None:

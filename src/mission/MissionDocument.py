@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -78,14 +77,6 @@ class MissionDocument(QObject):
         self.index = MissionIndex.fromMissionPlan(plan)
         self.layerBridge = MissionLayerBridge(plan, self)
         self._keepalive_undo = []
-
-    @classmethod
-    def fromFile(cls, path: str | Path,
-                 parent: QObject | None = None) -> 'MissionDocument':
-        p = Path(path)
-        with p.open() as fp:
-            plan = MissionPlan.fromJson(json.load(fp))
-        return cls(plan, p, parent)
 
     def isModified(self) -> bool:
         return (self.layerBridge.waypointLayer.isEditable()

@@ -31,8 +31,8 @@ class MissionContext(QObject):
 
     _missionDocuments: dict[UUID, MissionDocument]
     _activeDocument: UUID | None
-    # Opening an open mission's file again replaces its document under the same uuid,
-    # so the document to disconnect is kept here, not looked up by the active uuid.
+    # The document whose signals are connected, so disconnecting it (on a switch and in
+    # cleanup) never depends on what the active uuid maps to.
     _boundDocument: MissionDocument | None
     mapManager: MissionMapManager
 
@@ -86,16 +86,32 @@ class MissionContext(QObject):
 
         self.loadMissionFromFile(p)
 
-    def loadMissionFromFile(self, path: str | Path):
-        # TODO: check if already loaded
-        doc = MissionDocument.fromFile(Path(path), self)
-        self._missionDocuments[doc.plan.uuid] = doc
+    def loadMissionFromFile(self, path: str | Path) -> bool:
+        """Open the mission plan in the file.
+
+        Returns False when a mission with the file's plan uuid is already open. That
+        mission is made active instead and the file is not read into it, so its changes
+        not yet saved are kept.
+        """
+        p = Path(path)
+        with p.open() as fp:
+            plan = MissionPlan.fromJson(json.load(fp))
+        if plan.uuid in self._missionDocuments:
+            # A second document for the plan would clear the open one's layer group and
+            # leave two missions under one uuid.
+            if plan.uuid != self._activeDocument:
+                self.changeActiveMission(plan.uuid)
+            return False
+
+        doc = MissionDocument(plan, p, self)
+        self._missionDocuments[plan.uuid] = doc
 
         if len(self._missionDocuments) == 1:
             # First mission plan
             self.firstMissionLoaded.emit(doc)
 
         self.missionLoaded.emit(doc)
+        return True
 
     def saveMission(self):
         doc = self.activeDocument()
