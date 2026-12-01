@@ -6,6 +6,9 @@ same topic replaces the object; an empty one clears it, which is also how MQTT d
 
 `duration` is our own addition to the WARA-PS payload: seconds the object stays on the map after it
 arrives. Missing or 0 keeps it until it is replaced or cleared.
+
+`agent` is our own addition too: the name of the vehicle the object belongs to, the last segment
+of that vehicle's topic (`sam1`). Missing or blank belongs to no vehicle.
 """
 import json
 import math
@@ -52,6 +55,8 @@ class MapObject:
     color: str | None = None
     # Seconds on the map after arrival; 0 is until replaced or cleared.
     duration: float = 0.0
+    # The vehicle it belongs to (`sam1`); None belongs to no vehicle.
+    agent: str | None = None
 
 
 def mapObjectNameFromTopic(topic: str) -> str | None:
@@ -115,6 +120,13 @@ def parseMapObject(name: str, payload: bytes) -> MapObject:
     if color is not None and not (isinstance(color, str) and webColorPattern.match(color)):
         raise ValueError(f'color must be "#RGB" or "#RRGGBB", got {color!r}')
 
+    # Missing or blank: the object names no vehicle. Anything else has to be the name itself.
+    agent = data.get('agent')
+    if agent is None or agent == '':
+        agent = None
+    elif not isinstance(agent, str):
+        raise ValueError(f'agent must be a vehicle name, got {agent!r}')
+
     return MapObject(
         name=name,
         shape=shape,
@@ -122,4 +134,5 @@ def parseMapObject(name: str, payload: bytes) -> MapObject:
         radius=radius,
         color=color,
         duration=duration,
+        agent=agent,
     )

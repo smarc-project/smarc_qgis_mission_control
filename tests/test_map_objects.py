@@ -13,10 +13,14 @@ from qgis.core import (
     QgsProject,
     QgsVectorLayer,
 )
+
 from qgis.PyQt.QtCore import QCoreApplication, QModelIndex, QPersistentModelIndex, Qt
 
 from src.context.FleetMapManager import FleetMapManager
-from src.context.MapObjectLayers import MapObjectLayers
+from src.context.MapObjectLayers import (
+    MAP_OBJECTS_GROUP_PROPERTY,
+    MapObjectLayers,
+)
 from src.context.MqttService import MqttService
 from src.domain.mapobjects import MapObjectShape, parseMapObject
 
@@ -49,9 +53,10 @@ def mapObjects(qgis_app):
     layers.cleanup()
 
 
-def _drawn(layerName: str) -> dict[str, object]:
-    [layer] = QgsProject.instance().mapLayersByName(layerName)
-    return {f["name"]: f for f in layer.getFeatures()}
+def _drawn(layerName: str, groupName: str = MapObjectLayers.UNASSIGNED_GROUP_NAME) -> dict[str, object]:
+    group = _group(groupName)
+    [node] = [node for node in group.findLayers() if node.name() == layerName]
+    return {f["name"]: f for f in node.layer().getFeatures()}
 
 
 @pytest.fixture
@@ -75,6 +80,16 @@ def test_each_shape_is_read():
     assert line.latLons == [(58.25, 11.45), (58.26, 11.46)]
     assert line.color == "#00AA00"
     assert line.duration == 0
+    assert line.agent is None
+
+    owned = parseMapObject("buoy-P", _payload(
+        type="point", lat=58.25, lon=11.45, agent="sam1",
+    ))
+    assert owned.agent == "sam1"
+    blank = parseMapObject("buoy-P", _payload(
+        type="point", lat=58.25, lon=11.45, agent="",
+    ))
+    assert blank.agent is None
 
     polygon = parseMapObject("survey-A", POLYGON)
     assert polygon.shape == MapObjectShape.POLYGON
@@ -173,6 +188,8 @@ def test_empty_message_clears_one_and_clear_removes_all(mapObjects):
     ("junk-P", _payload(type="point", lat=58.25, lon=11.45, color="red")),
     ("junk-P", _payload(type="point", lat=58.25, lon=11.45, duration=-1)),
     ("junk-P", b'{"type": "point", "lat": 58.25, "lon": 11.45, "duration": NaN}'),
+    ("junk-P", _payload(type="point", lat=58.25, lon=11.45, agent=1)),
+    ("junk-P", _payload(type="point", lat=58.25, lon=11.45, agent=["sam1"])),
     ("junk-P", b'{"type": "point", "lat": NaN, "lon": 11.45}'),
     ("junk-A", b'{"type": "circle", "lat": 58.25, "lon": 11.45, "radius": Infinity}'),
     ("junk-A", b'{"type": "circle", "lat": 58.25, "lon": 11.45, "radius": NaN}'),
@@ -209,8 +226,11 @@ def test_name_without_a_shape_suffix_is_a_value_error():
         parseMapObject("buoy", POINT)
 
 
-def _group():
-    return QgsProject.instance().layerTreeRoot().findGroup(MapObjectLayers.GROUP_NAME)
+def _group(name: str = MapObjectLayers.UNASSIGNED_GROUP_NAME):
+    return QgsProject.instance().layerTreeRoot().findGroup(name)
+
+
+SAM = "waraps/unit/subsurface/real/sam1"
 
 
 def test_user_removed_layer_is_made_again(mapObjects):
@@ -268,7 +288,7 @@ def test_group_sits_just_below_the_vehicles(qgis_app):
     try:
         assert [node.name() for node in root.children()] == [
             FleetMapManager.LAYER_NAME,
-            MapObjectLayers.GROUP_NAME,
+            MapObjectLayers.UNASSIGNED_GROUP_NAME,
             "SMaRCMissions",
         ]
     finally:
@@ -300,7 +320,7 @@ def test_rebuild_keeps_the_users_layer_and_replaces_ours(qgis_app):
         root = QgsProject.instance().layerTreeRoot()
         assert QgsProject.instance().mapLayer(userLayer.id()) is userLayer
         assert [node.name() for node in root.children()] == [
-            MapObjectLayers.GROUP_NAME,
+            MapObjectLayers.UNASSIGNED_GROUP_NAME,
             "my notes",
         ]
         assert sorted(node.name() for node in _group().findLayers()) == [
@@ -376,7 +396,7 @@ def test_a_dragged_group_is_kept_and_removed_on_unload(qgis_app):
     mapObjects.onMapObjectMessage("survey-A", POLYGON)
     QCoreApplication.processEvents()
 
-    assert [node.name() for node in root.children()] == [MapObjectLayers.GROUP_NAME]
+    assert [node.name() for node in root.children()] == [MapObjectLayers.UNASSIGNED_GROUP_NAME]
     assert sorted(node.name() for node in _group().findLayers()) == [
         "Map areas",
         "Map paths",
@@ -410,7 +430,7 @@ def test_a_saved_projects_group_is_replaced_and_the_users_layer_kept(qgis_app, t
     try:
         root = QgsProject.instance().layerTreeRoot()
         assert [node.name() for node in root.children()] == [
-            MapObjectLayers.GROUP_NAME,
+            MapObjectLayers.UNASSIGNED_GROUP_NAME,
             "my notes",
         ]
         for name in ("Map points", "Map paths", "Map areas"):
@@ -420,3 +440,122 @@ def test_a_saved_projects_group_is_replaced_and_the_users_layer_kept(qgis_app, t
     finally:
         mapObjects.cleanup()
         QgsProject.instance().clear()
+
+
+def _point(agent: str | None = None) -> bytes:
+    fields = {"type": "point", "lat": 58.25, "lon": 11.45}
+    if agent is not None:
+        fields["agent"] = agent
+    return _payload(**fields)
+
+
+def test_each_vehicle_gets_its_own_group(mapObjects):
+    mapObjects.onMapObjectMessage("buoy-P", _point("sam1"))
+    mapObjects.onMapObjectMessage("survey-A", _payload(
+        type="area",
+        area=[[58.25, 11.45], [58.25, 11.46], [58.26, 11.46]],
+        agent="lolo1",
+    ))
+    mapObjects.onMapObjectMessage("transit-R", LINE)
+
+    assert set(_drawn("Map points", "sam1")) == {"buoy-P"}
+    assert set(_drawn("Map areas", "lolo1")) == {"survey-A"}
+    assert set(_drawn("Map paths")) == {"transit-R"}
+    assert _drawn("Map points") == {}
+    assert len(QgsProject.instance().mapLayersByName("Map points")) == 3
+
+
+def test_replacing_an_object_can_move_it_to_another_vehicle(mapObjects):
+    mapObjects.onMapObjectMessage("buoy-P", _point("sam1"))
+    mapObjects.onMapObjectMessage("buoy-P", _point("lolo1"))
+
+    assert _drawn("Map points", "sam1") == {}
+    assert set(_drawn("Map points", "lolo1")) == {"buoy-P"}
+
+
+def test_unchecking_a_vehicle_hides_its_group_and_unassigned_stays(mapObjects):
+    mapObjects.onMapObjectMessage("buoy-P", _point("sam1"))
+    mapObjects.onMapObjectMessage("dive-A", _payload(
+        type="circle", lat=58.25, lon=11.45, radius=20, agent="lolo1",
+    ))
+    mapObjects.onMapObjectMessage("transit-R", LINE)
+
+    mapObjects.onShowOnMapChanged(SAM, False)
+    assert _group("sam1").itemVisibilityChecked() is False
+    assert _group("lolo1").itemVisibilityChecked() is True
+    assert _group().itemVisibilityChecked() is True
+
+    mapObjects.onShowOnMapChanged(SAM, True)
+    assert _group("sam1").itemVisibilityChecked() is True
+
+
+def test_a_vehicle_unchecked_before_its_object_arrives_starts_hidden(mapObjects):
+    mapObjects.onShowOnMapChanged(SAM, False)
+    mapObjects.onMapObjectMessage("buoy-P", _point("sam1"))
+    assert _group("sam1").itemVisibilityChecked() is False
+
+    mapObjects.onShowOnMapChanged(SAM, True)
+    assert _group("sam1").itemVisibilityChecked() is True
+
+
+def test_a_vehicle_named_unassigned_is_that_group(mapObjects):
+    mapObjects.onMapObjectMessage("buoy-P", POINT)
+    mapObjects.onMapObjectMessage("dive-A", _payload(
+        type="circle", lat=58.25, lon=11.45, radius=20, agent="Unassigned",
+    ))
+
+    assert set(_drawn("Map points")) == {"buoy-P"}
+    assert set(_drawn("Map areas")) == {"dive-A"}
+    assert len(QgsProject.instance().mapLayersByName("Map points")) == 1
+
+
+def test_rebuilding_a_group_keeps_one_dragged_inside_it(mapObjects):
+    mapObjects.onMapObjectMessage("buoy-P", _point("sam1"))
+    mapObjects.onMapObjectMessage("transit-R", LINE)
+    _dragInLayersPanel(_group("sam1"), _group(), 0)
+    [paths] = [
+        node.layer()
+        for node in _group().children()
+        if node.nodeType() == QgsLayerTreeNode.NodeType.NodeLayer and node.name() == "Map paths"
+    ]
+    QgsProject.instance().removeMapLayer(paths.id())
+
+    mapObjects.onMapObjectMessage("survey-A", POLYGON)
+    QCoreApplication.processEvents()
+
+    assert set(_drawn("Map points", "sam1")) == {"buoy-P"}
+    assert set(_drawn("Map areas")) == {"survey-A"}
+    assert _group("sam1").parent() == QgsProject.instance().layerTreeRoot()
+
+
+def test_cleanup_after_one_group_is_dragged_into_another(mapObjects):
+    mapObjects.onMapObjectMessage("buoy-P", _point("sam1"))
+    mapObjects.onMapObjectMessage("transit-R", LINE)
+    _dragInLayersPanel(_group("sam1"), _group(), 0)
+
+    mapObjects.cleanup()
+    QCoreApplication.processEvents()
+
+    root = QgsProject.instance().layerTreeRoot()
+    assert root.findGroup("sam1") is None
+    assert root.findGroup(MapObjectLayers.UNASSIGNED_GROUP_NAME) is None
+    for name in ("Map points", "Map paths", "Map areas"):
+        assert QgsProject.instance().mapLayersByName(name) == []
+
+
+def test_a_group_saved_before_owners_is_dropped(mapObjects):
+    # The mark used to be True on the one shared group.
+    root = QgsProject.instance().layerTreeRoot()
+    legacy = root.insertGroup(0, "SMaRC map objects")
+    legacy.setCustomProperty(MAP_OBJECTS_GROUP_PROPERTY, True)
+    notes = QgsVectorLayer("point?crs=epsg:4326", "my notes", "memory")
+    QgsProject.instance().addMapLayer(notes, False)
+    legacy.addLayer(notes)
+
+    mapObjects.onMapObjectMessage("buoy-P", POINT)
+    QCoreApplication.processEvents()
+
+    assert QgsProject.instance().mapLayer(notes.id()) is notes
+    assert root.findGroup("SMaRC map objects") is None
+    assert set(_drawn("Map points")) == {"buoy-P"}
+    assert notes.id() not in [node.layerId() for node in _group().findLayers()]

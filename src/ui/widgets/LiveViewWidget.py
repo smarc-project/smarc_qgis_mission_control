@@ -150,6 +150,10 @@ class LiveViewWidget(QWidget):
             widget.showOnMapChanged.connect(
                 self._fleetContext.mapManager.onShowOnMapChanged
             )
+            # The same checkbox hides that vehicle's map objects.
+            widget.showOnMapChanged.connect(
+                self._fleetContext.mapObjects.onShowOnMapChanged
+            )
             widget.lookAtRequested.connect(
                 self._fleetContext.mapManager.onLookAtRequested
             )
