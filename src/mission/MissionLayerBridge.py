@@ -473,6 +473,10 @@ class MissionLayerBridge(QObject):
 
     def cleanup(self) -> None:
         qgs = QgsProject.instance()
+        # Found while our layers are still in it, which tells it from a copy the user pasted.
+        # None after Project > Exit, which closes the project and its groups before plugins
+        # unload, or after the user removed the group.
+        layerGroup = findMissionGroup(self._planUuid)
 
         try:
             layerId = self.waypointLayer.id()
@@ -491,9 +495,6 @@ class MissionLayerBridge(QObject):
             qgs.removeMapLayer(layerId)
 
         smarcGroup = qgs.layerTreeRoot().findGroup(self.SMARC_GROUP_NAME)
-        # None after Project > Exit, which closes the project and its groups before plugins
-        # unload, or after the user removed the group.
-        layerGroup = findMissionGroup(self._planUuid)
         if layerGroup is not None:
             # What is left in our group is the user's. Removing the group would take those
             # layers out of the project too, so they move out beside the shared group, or

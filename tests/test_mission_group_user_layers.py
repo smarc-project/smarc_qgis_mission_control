@@ -3,13 +3,18 @@ from pathlib import Path
 from uuid import uuid4
 
 from qgis.core import (
+    Qgis,
+    QgsLayerDefinition,
     QgsLayerTreeGroup,
     QgsLayerTreeModel,
     QgsLayerTreeNode,
+    QgsLayerTreeRegistryBridge,
     QgsProject,
+    QgsReadWriteContext,
     QgsVectorLayer,
 )
 from qgis.PyQt.QtCore import QModelIndex, QPersistentModelIndex, Qt
+from qgis.PyQt.QtXml import QDomDocument
 
 from src.domain.missionplan import MissionPlan
 from src.domain.tasks import MovePathTask
@@ -183,3 +188,60 @@ def test_reloading_a_mission_dragged_to_the_top_level_keeps_one_group(
     context.cleanup()
     assert [node.name() for node in root.children()] == ["my notes"]
     QgsProject.instance().clear()
+
+
+def _pasteCopyAbove(group: QgsLayerTreeGroup) -> QgsLayerTreeGroup:
+    # What Copy Group then Paste Layer/Group does with the group selected: the group goes to
+    # the clipboard as a layer definition (.qlr), and loading it back gives its layers new
+    # ids and puts the copy above the selected node. Group and layer properties come along.
+    doc = QDomDocument("qgis-layer-definition")
+    exported, error = QgsLayerDefinition.exportLayerDefinition(
+        doc, [group], QgsReadWriteContext())
+    assert exported, error
+    parent = group.parent()
+    index = parent.children().index(group)
+    insertPoint = QgsLayerTreeRegistryBridge.InsertionPoint(parent, index)
+    loaded, error = QgsLayerDefinition.loadLayerDefinition(
+        doc,
+        QgsProject.instance(),
+        parent,
+        QgsReadWriteContext(),
+        Qgis.LayerTreeInsertionMethod.AboveInsertionPoint,
+        insertPoint,
+    )
+    assert loaded, error
+    return parent.children()[index]
+
+
+def _emptyGroupNames() -> list[str]:
+    root = QgsProject.instance().layerTreeRoot()
+    return [group.name() for group in root.findGroups(recursive=True) if not group.children()]
+
+
+def test_reloading_a_mission_with_a_pasted_copy_of_its_group_above_uses_the_original(
+        qgis_app, tmp_path: Path):
+    QgsProject.instance().clear()
+    context = MissionContext()
+    path = _missionFile(tmp_path)
+    context.loadMissionFromFile(path)
+    doc = next(iter(context._missionDocuments.values()))
+    original = findMissionGroup(doc.plan.uuid)
+    copy = _pasteCopyAbove(original)
+    copy.setName("my copy")
+    copyLayerIds = [node.layerId() for node in copy.findLayers()]
+    assert len(copyLayerIds) == 2
+
+    context.loadMissionFromFile(path)
+    doc = context._missionDocuments[doc.plan.uuid]
+
+    assert findMissionGroup(doc.plan.uuid) is original
+    assert sorted(node.layerId() for node in original.findLayers()) == sorted(
+        [doc.layerBridge.waypointLayer.id(), doc.layerBridge.tracks._layer.id()])
+    assert sorted(node.layerId() for node in copy.findLayers()) == sorted(copyLayerIds)
+
+    context.cleanup()
+
+    assert [node.layerId() for node in copy.findLayers()] == copyLayerIds
+    assert _emptyGroupNames() == []
+    QgsProject.instance().clear()
+

@@ -39,7 +39,16 @@ def isMissionLayer(layer: QgsMapLayer) -> bool:
 
 def findMissionGroup(planUuid: UUID) -> QgsLayerTreeGroup | None:
     """The layer group of the mission `planUuid`, wherever the user moved it, or None."""
-    for group in QgsProject.instance().layerTreeRoot().findGroups(recursive=True):
-        if group.customProperty(MISSION_GROUP_PROPERTY) == str(planUuid):
+    groups = [
+        group for group in QgsProject.instance().layerTreeRoot().findGroups(recursive=True)
+        if group.customProperty(MISSION_GROUP_PROPERTY) == str(planUuid)
+    ]
+    # A copy of the group the user pasted carries the group's mark, but its layers got new
+    # ids, so they are not ours: the group that holds our layers is the original.
+    for group in groups:
+        if any(node.layer() is not None and isMissionLayer(node.layer())
+               for node in group.findLayers()):
             return group
-    return None
+    # No group holds our layers when the user removed them all, so there is no telling the
+    # original from a copy; the first one is taken.
+    return groups[0] if groups else None
