@@ -15,3 +15,4 @@ class FleetContext(QObject):
         self.mapManager = FleetMapManager(self.state, self)
         self.mapObjects = MapObjectLayers(self)
         self.mqtt.mapObjectMessage.connect(self.mapObjects.onMapObjectMessage)
+        self.mapManager.vehicleDiscovered.connect(self.mapObjects.moveObjectsUnderVehicle)

@@ -27,7 +27,7 @@ from qgis.PyQt.QtCore import QObject, QTimer, QVariant, pyqtSlot
 from qgis.PyQt.QtGui import QColor
 
 from ..domain.mapobjects import MapObject, MapObjectShape, parseMapObject
-from .FleetMapManager import FleetMapManager
+from .FleetMapManager import VEHICLE_PROPERTY, FleetMapManager
 
 # Red is kept for no-go zones; a message's own `color` still wins.
 DEFAULT_MAP_OBJECT_COLOR = '#1e90ff'
@@ -80,6 +80,9 @@ class MapObjectLayers(QObject):
     """
 
     UNASSIGNED_GROUP_NAME = 'Unassigned'
+    # Inside a vehicle group the objects are "Map objects". On their own, before that
+    # vehicle exists, the group keeps the agent's name so it can be told apart.
+    MAP_OBJECTS_GROUP_NAME = 'Map objects'
     POINT_LAYER_NAME = 'Map points'
     PATH_LAYER_NAME = 'Map paths'
     AREA_LAYER_NAME = 'Map areas'
@@ -140,7 +143,7 @@ class MapObjectLayers(QObject):
         The live view speaks the vehicle's whole topic. The payload's `agent` is only
         its name, the last segment, so that is what the group is marked with.
         """
-        agent = vehicleTopic.rpartition('/')[2]
+        agent = FleetMapManager.agentName(vehicleTopic)
         if not agent:
             return
         if shown:
@@ -203,7 +206,24 @@ class MapObjectLayers(QObject):
         # clone just inserted is still marked, so look again until none are left.
         while (groups := self._markedGroups()):
             self._releaseGroup(groups[0])
+        self._foldIdleMother()
         qgs.setDirty(wasDirty)
+
+    def _foldIdleMother(self) -> None:
+        """Drop the vehicle group once it holds no vehicles and no map objects.
+
+        A user's layer that was sitting in it moves out to the root, which is where
+        it ended up when the map-objects group itself lived at the root.
+        """
+        mother = FleetMapManager.findMother()
+        if mother is None or sip.isdeleted(mother):
+            return
+        for child in mother.children():
+            if child.customProperty(VEHICLE_PROPERTY, None) is not None:
+                return
+            if self._isMarkedGroup(child):
+                return
+        self._releaseGroup(mother)
 
     def _markedGroups(self) -> list[QgsLayerTreeGroup]:
         """Every map-objects group, including one saved before groups were per vehicle."""
@@ -343,20 +363,63 @@ class MapObjectLayers(QObject):
             sip.isdeleted(layer) for layer in self._owners[mark].values()
         )
 
-    def _groupIndex(self) -> int:
-        """Just below the vehicle positions, so vehicles and missions draw on top."""
-        root = QgsProject.instance().layerTreeRoot()
-        for index, node in enumerate(root.children()):
-            if node.name() == FleetMapManager.LAYER_NAME:
-                return index + 1
-        return 0
+    def _hostFor(self, mark: str) -> QgsLayerTreeGroup:
+        """Where this owner's group is created: inside its vehicle, or under the mother."""
+        mother = FleetMapManager.ensureMother()
+        if mark != self.UNASSIGNED_GROUP_NAME:
+            vehicle = FleetMapManager.groupForAgent(mark)
+            if vehicle is not None:
+                return vehicle
+        return mother
+
+    def _labelFor(self, mark: str) -> str:
+        if mark == self.UNASSIGNED_GROUP_NAME:
+            return self.UNASSIGNED_GROUP_NAME
+        if FleetMapManager.groupForAgent(mark) is not None:
+            return self.MAP_OBJECTS_GROUP_NAME
+        return mark
+
+    def moveObjectsUnderVehicle(self, vehicleTopic: str) -> None:
+        """Nest this agent's map objects under its vehicle, or bring them back out.
+
+        One vehicle with that name: the group sits inside it, named Map objects.
+        None, or a second one (real and simulation share the name): the payload
+        cannot pick, so the group goes back under the mother and keeps the name.
+        """
+        agent = FleetMapManager.agentName(vehicleTopic)
+        group = self._findGroup(agent)
+        if group is None:
+            return
+        vehicle = FleetMapManager.groupForAgent(agent)
+        if vehicle is None:
+            if self._sitsInAVehicle(group):
+                self._reparent(group, FleetMapManager.ensureMother(), agent)
+            return
+        if group.parent() is not vehicle:
+            self._reparent(group, vehicle, self.MAP_OBJECTS_GROUP_NAME)
+
+    def _sitsInAVehicle(self, group: QgsLayerTreeGroup) -> bool:
+        parent = group.parent()
+        while parent is not None and not sip.isdeleted(parent):
+            if isinstance(parent.customProperty(VEHICLE_PROPERTY, None), str):
+                return True
+            parent = parent.parent()
+        return False
+
+    def _reparent(self, group: QgsLayerTreeGroup, parent: QgsLayerTreeGroup, name: str) -> None:
+        # Insert the copy first. Removing the old node drops its layers otherwise.
+        group.setName(name)
+        parent.addChildNode(group.clone())
+        oldParent = group.parent()
+        if oldParent is not None:
+            oldParent.removeChildNode(group)
 
     def _setupOwner(self, mark: str) -> None:
         qgs = QgsProject.instance()
         # Live map objects are not the user's work: adding their layers must not
         # make QGIS ask to save an otherwise untouched project on quit.
         wasDirty = qgs.isDirty()
-        group = qgs.layerTreeRoot().insertGroup(self._groupIndex(), mark)
+        group = self._hostFor(mark).addGroup(self._labelFor(mark))
         group.setCustomProperty(MAP_OBJECTS_GROUP_PROPERTY, mark)
         # Hidden when the live view has unchecked a vehicle of this name. Unassigned
         # is in that set only when a vehicle is itself named Unassigned.

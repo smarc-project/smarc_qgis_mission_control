@@ -189,20 +189,8 @@ class SMaRCMissionControlPlugin(QObject):
 
         # Clean up scratch layers created at runtime
         self.missionContext.cleanup()
-        self.fleetContext.mapManager.cleanup()
         self.fleetContext.mapObjects.cleanup()
-
-        # TODO: can be cleaner
-        # qgs = QgsProject.instance()
-        # for doc in self.missionContext._missionDocuments.values():
-        #     qgs.removeMapLayer(doc.layerBridge.waypointLayer)
-
-        # qgs.removeMapLayer(self.fleetContext.mapManager._waypointLayer)
-
-        # TODO: move into mapManager (as to not reach into _vehicles here)
-        # TODO: implement self.fleetContext.mapManager.cleanup()
-        for vehicle in self.fleetContext.mapManager._vehicles.values():
-            self.iface.mapCanvas().scene().removeItem(vehicle.trackRubberBand)
+        self.fleetContext.mapManager.cleanup()
 
         if self.menu is not None:
             self.iface.pluginMenu().removeAction(self.menu.menuAction())
