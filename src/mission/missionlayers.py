@@ -9,7 +9,6 @@ __all__ = [
     "addMissionLayer",
     "findMissionGroup",
     "findSharedGroup",
-    "isMissionLayer",
     "missionLayerIds",
 ]
 
@@ -41,15 +40,12 @@ def addMissionLayer(group: QgsLayerTreeGroup, layer: QgsMapLayer) -> None:
     group.addLayer(layer)
 
 
-def isMissionLayer(layer: QgsMapLayer) -> bool:
-    return layer.customProperty(MISSION_LAYER_PROPERTY) == layer.id()
-
-
 def missionLayerIds(group: QgsLayerTreeGroup) -> list[str]:
     """The ids of the plugin's own layers anywhere in `group`, not the user's."""
     return [
         node.layerId() for node in group.findLayers()
-        if node.layer() is not None and isMissionLayer(node.layer())
+        if node.layer() is not None
+        and node.layer().customProperty(MISSION_LAYER_PROPERTY) == node.layerId()
     ]
 
 
