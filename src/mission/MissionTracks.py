@@ -26,7 +26,7 @@ from qgis.core import (
 )
 
 from qgis.PyQt.QtCore import QObject, QSizeF, Qt, QVariant, pyqtSlot
-from qgis.PyQt.QtGui import QColor
+from qgis.PyQt.QtGui import QColor, QFont, QRawFont
 
 from ..domain.missionplan import MissionPlan
 from ..domain.taskspatial import iterTaskWaypoints
@@ -38,6 +38,37 @@ if TYPE_CHECKING:
     from .MissionDocument import MissionDocument
 
 __all__ = ["MissionTracks"]
+
+# The length label draws one of these on either side, pointing along the leg.
+# The old ones were private-use (U+E27F, U+E27E). Ordinary fonts have no glyph
+# there, so the label showed a box next to the metres.
+LEFT_DIRECTION_SYMBOL = "\u2190"
+RIGHT_DIRECTION_SYMBOL = "\u2192"
+# The label and the arrow are one font, so the face has to contain the arrows.
+# Ubuntu, the usual interface font here, does not.
+_ARROW_FONT_FAMILIES = ("DejaVu Sans", "Liberation Sans", "Cantarell")
+
+
+def _fontHasArrows(font: QFont, family: str) -> bool:
+    # A missing family is substituted, and the substitute's glyphs are not the
+    # face we asked for. Accept only that face.
+    raw = QRawFont.fromFont(font)
+    if not raw.isValid() or raw.familyName() != family:
+        return False
+    for arrow in (LEFT_DIRECTION_SYMBOL, RIGHT_DIRECTION_SYMBOL):
+        indexes = raw.glyphIndexesForString(arrow)
+        if not indexes or indexes[0] == 0:
+            return False
+    return True
+
+
+def _directionFont(size: int) -> QFont:
+    for family in _ARROW_FONT_FAMILIES:
+        font = QFont(family, size)
+        if _fontHasArrows(font, family):
+            return font
+    tried = ", ".join(_ARROW_FONT_FAMILIES)
+    raise RuntimeError(f"Track length labels need a font with ← and →. None of {tried} has them.")
 
 
 class MissionTracks(QObject):
@@ -211,6 +242,7 @@ class MissionTracks(QObject):
         
         # Distance labels
         fmt = QgsTextFormat()
+        fmt.setFont(_directionFont(11))
         fmt.setSize(11)
         fmt.setBackground(bg) # Apply background to format
 
@@ -225,8 +257,8 @@ class MissionTracks(QObject):
         settings.dist = 2.0
 
         settings.addDirectionSymbol = True
-        settings.leftDirectionSymbol = chr(57983)
-        settings.rightDirectionSymbol = chr(57982)
+        settings.leftDirectionSymbol = LEFT_DIRECTION_SYMBOL
+        settings.rightDirectionSymbol = RIGHT_DIRECTION_SYMBOL
         settings.placeDirectionSymbol = QgsPalLayerSettings.SymbolLeftRight
         settings.reverseDirectionSymbol = False
 
