@@ -108,6 +108,7 @@ class FleetMapManager(QObject):
         self._fleetState = fleetState
         self._fleetState.vehicleDiscovered.connect(self.onVehicleDiscovered)
         self._fleetState.vehicleUpdated.connect(self.onVehicleUpdated)
+        QgsProject.instance().readProject.connect(self._onProjectRead)
 
     @staticmethod
     def agentName(topic: str) -> str:
@@ -116,10 +117,10 @@ class FleetMapManager(QObject):
 
     @staticmethod
     def vehicleGroupName(topic: str) -> str:
-        """`lolo1_real` from `.../real/lolo1`. The mode is in the topic, not the payload."""
+        """`lolo1 (real)` from `.../real/lolo1`, the same words as the live view."""
         agent = FleetMapManager.agentName(topic)
         mode = topic.rpartition('/')[0].rpartition('/')[2]
-        return f'{agent}_{mode}' if mode else agent
+        return f'{agent} ({mode})' if mode else agent
 
     @classmethod
     def findMother(cls) -> QgsLayerTreeGroup | None:
@@ -158,10 +159,69 @@ class FleetMapManager(QObject):
             return matches[0]
         return None
 
+    def _dropMother(self, mother: QgsLayerTreeGroup) -> None:
+        """Remove the mother. Vehicle groups go with it. Anything else moves out."""
+        parent = mother.parent()
+        if parent is None or sip.isdeleted(parent):
+            return
+        index = parent.children().index(mother)
+        for node in list(mother.children()):
+            if isinstance(node.customProperty(VEHICLE_PROPERTY, None), str):
+                for child in list(node.children()):
+                    parent.insertChildNode(index, child.clone())
+                    index += 1
+                continue
+            parent.insertChildNode(index, node.clone())
+            index += 1
+        parent.removeChildNode(mother)
+
+    def _stripSavedFleet(self) -> None:
+        """Drop fleet layers and vehicle groups a saved project brought back.
+
+        A memory layer comes back empty, and a second discover would add another
+        group with the same mark. User layers are hoisted out. `_vehicles` stays.
+        """
+        qgs = QgsProject.instance()
+        wasDirty = qgs.isDirty()
+        qgs.removeMapLayers([
+            layer.id()
+            for layer in list(qgs.mapLayers().values())
+            if layer.customProperty(FLEET_LAYER_PROPERTY) == layer.id()
+        ])
+        mother = self.findMother()
+        if mother is not None and not sip.isdeleted(mother):
+            self._dropMother(mother)
+        qgs.setDirty(wasDirty)
+
+    def _rebuildLiveGroups(self) -> None:
+        """The groups were just removed. Make them again for vehicles already known."""
+        for topic, vehicle in list(self._vehicles.items()):
+            state = self._fleetState.vehicleState(topic)
+            color = state.mapColor if state is not None else QColor(127, 127, 127)
+            fresh = self._addVehicleLayers(topic, color)
+            fresh.points = vehicle.points
+            fresh.lastLatitude = vehicle.lastLatitude
+            fresh.lastLongitude = vehicle.lastLongitude
+            self._vehicles[topic] = fresh
+            if not fresh.points:
+                continue
+            if state is not None:
+                self._drawPosition(fresh, state)
+            self._drawTrack(fresh)
+
+    def _onProjectRead(self, _document=None) -> None:
+        if not self._ready:
+            return
+        self._stripSavedFleet()
+        self.ensureMother()
+        self._rebuildLiveGroups()
+
     @pyqtSlot()
     def _setupVehicleLayer(self) -> None:
+        self._stripSavedFleet()
         self.ensureMother()
         self._ready = True
+        self._rebuildLiveGroups()
 
     def _makeLayer(self, uri: str, name: str) -> QgsVectorLayer:
         layer = QgsVectorLayer(uri, name, 'memory')
@@ -285,21 +345,44 @@ class FleetMapManager(QObject):
         if state is None or vehicleTopic not in self._vehicles:
             return
         vehicle = self._vehicles[vehicleTopic]
-        if state.latitude == vehicle.lastLatitude and state.longitude == vehicle.lastLongitude:
-            return
+        # Project > New deletes the layers and does not discover the vehicle again.
+        if sip.isdeleted(vehicle.positionLayer) or sip.isdeleted(vehicle.trackLayer):
+            vehicle = self._replaceVehicle(vehicleTopic)
         if state.latitude is None or state.longitude is None:
             return
-        if sip.isdeleted(vehicle.positionLayer):
-            return
-
-        vehicle.lastLatitude = state.latitude
-        vehicle.lastLongitude = state.longitude
-        point = QgsPointXY(state.longitude, state.latitude)
-        vehicle.points.append(point)
-        self._trimTrack(vehicle)
-        self._drawPosition(vehicle, state)
-        if not sip.isdeleted(vehicle.trackLayer):
+        # A vehicle that has not moved still sends a position, with a new heading.
+        moved = (
+            state.latitude != vehicle.lastLatitude
+            or state.longitude != vehicle.lastLongitude
+        )
+        if moved:
+            vehicle.lastLatitude = state.latitude
+            vehicle.lastLongitude = state.longitude
+            vehicle.points.append(QgsPointXY(state.longitude, state.latitude))
+            self._trimTrack(vehicle)
             self._drawTrack(vehicle)
+        if vehicle.points:
+            self._drawPosition(vehicle, state)
+
+    def _replaceVehicle(self, topic: str) -> VehicleMapObject:
+        old = self._vehicles[topic]
+        group = self._vehicleGroup(topic)
+        if group is not None and not sip.isdeleted(group):
+            parent = group.parent()
+            if parent is not None:
+                parent.removeChildNode(group)
+        state = self._fleetState.vehicleState(topic)
+        color = state.mapColor if state is not None else QColor(127, 127, 127)
+        fresh = self._addVehicleLayers(topic, color)
+        fresh.points = old.points
+        fresh.lastLatitude = old.lastLatitude
+        fresh.lastLongitude = old.lastLongitude
+        self._vehicles[topic] = fresh
+        # The caller appends a point only when the coordinate changed, so the
+        # line has to be drawn from the points already kept.
+        if fresh.points:
+            self._drawTrack(fresh)
+        return fresh
 
     def _drawPosition(self, vehicle: VehicleMapObject, state: VehicleState) -> None:
         layer = vehicle.positionLayer
@@ -423,29 +506,6 @@ class FleetMapManager(QObject):
             vehicle.trackFid = None
 
     def cleanup(self) -> None:
-        qgs = QgsProject.instance()
-        wasDirty = qgs.isDirty()
-        qgs.removeMapLayers([
-            layer.id()
-            for layer in qgs.mapLayers().values()
-            if layer.customProperty(FLEET_LAYER_PROPERTY) == layer.id()
-        ])
-        mother = self.findMother()
-        if mother is not None and not sip.isdeleted(mother):
-            parent = mother.parent()
-            if parent is not None:
-                # Vehicle groups die with the mother, so their mark does not survive
-                # into the next load. Anything left inside them moves out first.
-                index = parent.children().index(mother)
-                for node in list(mother.children()):
-                    if isinstance(node.customProperty(VEHICLE_PROPERTY, None), str):
-                        for child in list(node.children()):
-                            parent.insertChildNode(index, child.clone())
-                            index += 1
-                        continue
-                    parent.insertChildNode(index, node.clone())
-                    index += 1
-                parent.removeChildNode(mother)
-        qgs.setDirty(wasDirty)
+        self._stripSavedFleet()
         self._vehicles.clear()
         self._ready = False
