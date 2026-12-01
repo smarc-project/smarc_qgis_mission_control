@@ -159,7 +159,7 @@ class MqttService(QObject):
         print(f"MQTT disconnected: {reason_code}")
 
     def onMqttMessage(self, client, userdata, message):
-        # Map objects belong to no vehicle, so they are not under a unit's topic.
+        # Map objects are not under a unit's topic. The payload may name an agent.
         mapObjectName = mapObjectNameFromTopic(message.topic)
         if mapObjectName is not None:
             self.mapObjectMessage.emit(mapObjectName, bytes(message.payload))
