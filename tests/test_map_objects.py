@@ -495,7 +495,7 @@ def test_a_second_vehicle_with_the_same_name_releases_the_objects(qgis_app, monk
     try:
         layers.onMapObjectMessage("buoy-P", _point("sam1"))
         fleet.discover(real)
-        assert _group("Map objects").parent().name() == "sam1_real"
+        assert _group("Map objects").parent().name() == "sam1 (real)"
         fleet.discover(sim)
         assert _group("sam1").parent() == FleetMapManager.findMother()
         assert set(_drawn("Map points", "sam1")) == {"buoy-P"}
@@ -514,7 +514,7 @@ def test_an_agents_objects_move_under_its_vehicle(qgis_app):
     mapObjects.onMapObjectMessage("buoy-P", _point("sam1"))
     mapObjects.onMapObjectMessage("transit-R", LINE)
     mother = FleetMapManager.ensureMother()
-    vehicle = mother.addGroup("sam1_real")
+    vehicle = mother.addGroup("sam1 (real)")
     vehicle.setCustomProperty(VEHICLE_PROPERTY, "waraps/unit/subsurface/real/sam1")
     mapObjects.moveObjectsUnderVehicle("waraps/unit/subsurface/real/sam1")
     try:
