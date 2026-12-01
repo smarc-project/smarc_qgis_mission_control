@@ -1,10 +1,14 @@
 import json
+from collections.abc import Callable
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
+import qgis.utils
+from qgis.gui import QgsMapToolPan
 
 from qgis.PyQt.QtCore import QItemSelection, QItemSelectionModel
+from qgis.PyQt.QtWidgets import QToolButton
 
 from src.domain.missionplan import MissionPlan
 from src.domain.tasks import MovePathTask
@@ -42,10 +46,6 @@ def _select(table: WaypointTableWidget, rows: list[int]) -> None:
         selection, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
 
 
-def _selected_rows(table: WaypointTableWidget) -> list[int]:
-    return sorted(index.row() for index in table.ui.waypointTable.selectionModel().selectedRows())
-
-
 def _tracks(doc: MissionDocument) -> set[tuple[str, str]]:
     layer = doc.layerBridge.tracks._layer
     return {(feat["from-waypoint-uuid"], feat["to-waypoint-uuid"]) for feat in layer.getFeatures()}
@@ -67,7 +67,7 @@ def test_up_and_down_change_the_order_and_the_track(qgis_app, tmp_path: Path):
     assert [table._model.item(row) for row in range(4)] == [b, a, c, d]
     assert _tracks(doc) == _consecutive(task.waypoints)
     # The selection follows the waypoint, and it can't go higher than the top.
-    assert _selected_rows(table) == [0]
+    assert table._selectedRows() == [0]
     assert not up.isEnabled()
 
     down.click()
@@ -75,7 +75,7 @@ def test_up_and_down_change_the_order_and_the_track(qgis_app, tmp_path: Path):
     down.click()
     assert task.waypoints == [a, c, d, b]
     assert _tracks(doc) == _consecutive(task.waypoints)
-    assert _selected_rows(table) == [3]
+    assert table._selectedRows() == [3]
     assert not down.isEnabled()
 
 
@@ -86,14 +86,14 @@ def test_a_selected_block_moves_together(qgis_app, tmp_path: Path):
     _select(table, [1, 2])
     table.ui.buttonMoveWaypointDown.click()
     assert task.waypoints == [a, d, b, c]
-    assert _selected_rows(table) == [2, 3]
+    assert table._selectedRows() == [2, 3]
     assert not table.ui.buttonMoveWaypointDown.isEnabled()
 
     # Rows that are not next to each other each move one step.
     _select(table, [1, 3])
     table.ui.buttonMoveWaypointUp.click()
     assert task.waypoints == [d, a, c, b]
-    assert _selected_rows(table) == [0, 2]
+    assert table._selectedRows() == [0, 2]
     assert _tracks(doc) == _consecutive(task.waypoints)
 
 
@@ -137,6 +137,40 @@ def test_a_move_off_the_end_raises_and_changes_nothing(qgis_app, tmp_path: Path)
 
     with pytest.raises(ValueError):
         doc.reorderWaypoints(task.uuid, "waypoints", [1, 0], -1)
+    with pytest.raises(ValueError):
+        doc.reorderWaypoints(task.uuid, "waypoints", [1], 0)
 
     assert task.waypoints == before
     assert stack.count() == count
+
+
+# Move works on one waypoint, Rotate on two or more.
+@pytest.mark.parametrize("button, rows", [
+    (lambda table: table.ui.buttonMoveWaypoint, [1]),
+    (lambda table: table.ui.buttonRotateWaypoints, [1, 2]),
+], ids=["move", "rotate"])
+def test_a_reorder_keeps_the_map_tool_on(
+        qgis_app,
+        tmp_path: Path,
+        button: Callable[[WaypointTableWidget], QToolButton],
+        rows: list[int]) -> None:
+    _, table, _ = _open(tmp_path)
+    canvas = qgis.utils.iface.mapCanvas()
+    canvas.setMapTool(QgsMapToolPan(canvas))
+    _select(table, rows)
+    action = button(table).defaultAction()
+    action.setChecked(True)
+    tool = canvas.mapTool()
+
+    selectionChanges = []
+    table.ui.waypointTable.selectionModel().selectionChanged.connect(
+        lambda selected, deselected: selectionChanges.append(selected))
+
+    # The rows move with their selection, so the tools see no new selection and stay on.
+    table.ui.buttonMoveWaypointUp.click()
+
+    assert selectionChanges == []
+    assert table._selectedRows() == [row - 1 for row in rows]
+    assert action.isChecked()
+    assert canvas.mapTool() is tool
+    action.setChecked(False)

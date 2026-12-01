@@ -61,6 +61,9 @@ class MissionDocument(QObject):
     waypointAdded = pyqtSignal(UUID, str, UUID)
     beforeWaypointDeleted = pyqtSignal(UUID, str, UUID, int)
     waypointDeleted = pyqtSignal(UUID, str, UUID, int)
+    # Task uuid, field name, waypoint uuid, index before the move, index after it.
+    beforeWaypointReordered = pyqtSignal(UUID, str, UUID, int, int)
+    waypointReordered = pyqtSignal(UUID, str, UUID, int, int)
     # TODO: not very precise
     waypointChanged = pyqtSignal(UUID)
 
@@ -369,11 +372,14 @@ class MissionDocument(QObject):
         """Shift the waypoints at `indexes` in the task's list `step` places, as one undo step.
 
         A negative step shifts them towards the start of the list. Raises ValueError, and
-        changes nothing, when one would leave the list.
+        changes nothing, when the step is 0 or one would leave the list.
         """
         task = self.index.taskByUuid(taskUuid)
         if task is None:
             raise ValueError(f"No task {taskUuid} in this mission")
+        if step == 0:
+            # A move onto its own row is no move, and Qt refuses it.
+            raise ValueError("Reordering waypoints needs a step other than 0")
         count = len(getattr(task, fieldName))
         if any(not (0 <= index < count and 0 <= index + step < count) for index in indexes):
             raise ValueError(f"Moving waypoints {indexes} by {step} leaves a list of {count}")
@@ -395,6 +401,17 @@ class MissionDocument(QObject):
         waypoints.pop(index)
         self.index.forgetWaypoint(waypoint.uuid)
         self.waypointDeleted.emit(task.uuid, fieldName, waypoint.uuid, index)
+
+    def _reorderTaskWaypoint(self, task: Task, fieldName: str, fromIndex: int,
+                             toIndex: int) -> None:
+        """Take the waypoint at `fromIndex` in the task's list to `toIndex`."""
+        waypoints = getattr(task, fieldName)
+        waypoint = waypoints[fromIndex]
+        self.beforeWaypointReordered.emit(
+            task.uuid, fieldName, waypoint.uuid, fromIndex, toIndex)
+        waypoints.insert(toIndex, waypoints.pop(fromIndex))
+        self.waypointReordered.emit(
+            task.uuid, fieldName, waypoint.uuid, fromIndex, toIndex)
 
     def setWaypointPosition(self, waypointUuid: UUID, latitude: float,
                             longitude: float):

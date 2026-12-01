@@ -147,7 +147,6 @@ class DeleteWaypointUndoCommand(MissionUndoCommand):
 class ReorderWaypointUndoCommand(MissionUndoCommand):
     """Takes a waypoint to another place in its task's list."""
     _task: Task
-    _waypoint: Waypoint
 
     def __init__(self, doc: MissionDocument, task: Task, fieldName: str,
                  oldIndex: int, newIndex: int) -> None:
@@ -155,21 +154,14 @@ class ReorderWaypointUndoCommand(MissionUndoCommand):
 
         self._task = task
         self._fieldName = fieldName
-        self._waypoint = getattr(task, fieldName)[oldIndex]
         self._oldIndex = oldIndex
         self._newIndex = newIndex
 
     def redo(self) -> None:
-        # Out of the list and back in at the new place: the table, the index and the tracks
-        # already follow those two, so a move needs no signal of its own.
-        self._doc._deleteTaskWaypointAt(self._task, self._fieldName, self._oldIndex)
-        self._doc._addTaskWaypointAt(self._task, self._fieldName, self._waypoint,
-                                     self._newIndex)
+        self._doc._reorderTaskWaypoint(self._task, self._fieldName, self._oldIndex, self._newIndex)
 
     def undo(self) -> None:
-        self._doc._deleteTaskWaypointAt(self._task, self._fieldName, self._newIndex)
-        self._doc._addTaskWaypointAt(self._task, self._fieldName, self._waypoint,
-                                     self._oldIndex)
+        self._doc._reorderTaskWaypoint(self._task, self._fieldName, self._newIndex, self._oldIndex)
 
 class SetWaypointPositionUndoCommand(MissionUndoCommand):
     _waypoint: Waypoint

@@ -3,13 +3,7 @@ from uuid import UUID
 
 from qgis.core import QgsApplication
 
-from qgis.PyQt.QtCore import (
-    QItemSelection,
-    QItemSelectionModel,
-    Qt,
-    pyqtSignal,
-    pyqtSlot,
-)
+from qgis.PyQt.QtCore import QItemSelection, Qt, pyqtSignal, pyqtSlot
 from qgis.PyQt.QtWidgets import QAbstractItemDelegate, QAction, QHeaderView, QWidget
 
 from ...domain.tasks import Task
@@ -123,22 +117,24 @@ class WaypointTableWidget(QWidget):
         rotateWaypointsAction.toggled.connect(self.onRotateWaypointsToggled)
         rotateWaypointsAction.setEnabled(False)
         self.ui.buttonRotateWaypoints.setDefaultAction(rotateWaypointsAction)
-        # Waypoints come and go without a selection change.
-        for signal in (self._model.rowsInserted, self._model.rowsRemoved, self._model.modelReset):
-            signal.connect(self._refreshRotateEnabled)
         # Button "Move Up"
         self.ui.buttonMoveWaypointUp.setIcon(
             QgsApplication.getThemeIcon('mActionArrowUp.svg')
         )
-        self.ui.buttonMoveWaypointUp.clicked.connect(lambda: self._reorderSelectedWaypoints(-1))
+        # The model moves the rows, so the selection follows the waypoints.
+        self.ui.buttonMoveWaypointUp.clicked.connect(
+            lambda: self._model.reorderWaypointsAtRows(self._selectedRows(), -1))
         # Button "Move Down"
         self.ui.buttonMoveWaypointDown.setIcon(
             QgsApplication.getThemeIcon('mActionArrowDown.svg')
         )
-        self.ui.buttonMoveWaypointDown.clicked.connect(lambda: self._reorderSelectedWaypoints(1))
-        # Waypoints come and go without a selection change, and that changes where the
-        # selected ones can move.
-        for signal in (self._model.rowsInserted, self._model.rowsRemoved, self._model.modelReset):
+        self.ui.buttonMoveWaypointDown.clicked.connect(
+            lambda: self._model.reorderWaypointsAtRows(self._selectedRows(), 1))
+        # Waypoints come, go and move without a selection change, and that changes what
+        # Rotate turns and where the selected ones can move.
+        for signal in (self._model.rowsInserted, self._model.rowsRemoved, self._model.rowsMoved,
+                       self._model.modelReset):
+            signal.connect(self._refreshRotateEnabled)
             signal.connect(self._refreshMoveUpDownEnabled)
 
         # Ensure correct state for buttons
@@ -211,19 +207,6 @@ class WaypointTableWidget(QWidget):
         self.ui.buttonMoveWaypointUp.setEnabled(bool(rows) and rows[0] > 0)
         self.ui.buttonMoveWaypointDown.setEnabled(
             bool(rows) and rows[-1] < self._model.rowCount() - 1)
-
-    def _reorderSelectedWaypoints(self, step: int) -> None:
-        """Shift the selected waypoints `step` rows, negative being up, and keep them selected."""
-        rows = self._selectedRows()
-        self._model.reorderWaypointsAtRows(rows, step)
-        # A move takes each row out and puts it back, which drops it from the selection.
-        # Selecting them again lets the next click move them further.
-        selection = QItemSelection()
-        for row in rows:
-            index = self._model.index(row + step, 0)
-            selection.select(index, index)
-        self.ui.waypointTable.selectionModel().select(
-            selection, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
 
     @pyqtSlot()
     def onRemoveWaypointClicked(self) -> None:
