@@ -88,6 +88,9 @@ def test_a_saved_project_keeps_the_users_layer_when_the_mission_is_loaded_again(
     assert _layerNamesInGroupOf(doc) == ["Tracks", "Waypoints", "my notes"]
     assert [layer.name() for layer in QgsProject.instance().mapLayers().values()].count(
         "Waypoints") == 1
+    # The shared group's mark is read back from the project too
+    assert [node.name() for node in QgsProject.instance().layerTreeRoot().children()] == [
+        "SMaRCMissions"]
 
     context.cleanup()
     QgsProject.instance().clear()
@@ -245,3 +248,20 @@ def test_reloading_a_mission_with_a_pasted_copy_of_its_group_above_uses_the_orig
     assert _emptyGroupNames() == []
     QgsProject.instance().clear()
 
+
+def test_reloading_and_closing_a_mission_after_the_user_renamed_the_shared_group(
+        qgis_app, tmp_path: Path):
+    QgsProject.instance().clear()
+    context = MissionContext()
+    path = _missionFile(tmp_path)
+    context.loadMissionFromFile(path)
+    root = QgsProject.instance().layerTreeRoot()
+    [shared] = root.children()
+    shared.setName("my missions")
+
+    context.loadMissionFromFile(path)
+
+    assert [node.name() for node in root.children()] == ["my missions"]
+    context.cleanup()
+    assert root.children() == []
+    QgsProject.instance().clear()

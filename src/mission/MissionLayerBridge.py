@@ -32,8 +32,10 @@ from ..domain.taskspatial import iterTaskWaypoints
 from ..domain.waypoints import Waypoint
 from .missionlayers import (
     MISSION_GROUP_PROPERTY,
+    SHARED_GROUP_PROPERTY,
     addMissionLayer,
     findMissionGroup,
+    findSharedGroup,
     isMissionLayer,
 )
 from .MissionTracks import MissionTracks
@@ -108,10 +110,10 @@ class MissionLayerBridge(QObject):
     def _setupLayerGroup(self, planUuid: UUID) -> QgsLayerTreeGroup:
         # Find or create the SMaRCMissions group at the top of the layer tree
         qgs = QgsProject.instance()
-        root = qgs.layerTreeRoot()
-        smarcgroup = root.findGroup(self.SMARC_GROUP_NAME)
+        smarcgroup = findSharedGroup()
         if smarcgroup is None:
-            smarcgroup = root.insertGroup(0, self.SMARC_GROUP_NAME)
+            smarcgroup = qgs.layerTreeRoot().insertGroup(0, self.SMARC_GROUP_NAME)
+            smarcgroup.setCustomProperty(SHARED_GROUP_PROPERTY, True)
 
         # Find or create group for this mission plan
         layerGroup = findMissionGroup(planUuid)
@@ -494,7 +496,7 @@ class MissionLayerBridge(QObject):
         else:
             qgs.removeMapLayer(layerId)
 
-        smarcGroup = qgs.layerTreeRoot().findGroup(self.SMARC_GROUP_NAME)
+        smarcGroup = findSharedGroup()
         if layerGroup is not None:
             # What is left in our group is the user's. Removing the group would take those
             # layers out of the project too, so they move out beside the shared group, or
