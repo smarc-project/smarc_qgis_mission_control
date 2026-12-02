@@ -71,6 +71,7 @@ class _DrawnMapObject:
     fid: int
     # time.monotonic() at which it leaves the map; None stays until replaced or cleared.
     expiresAt: float | None
+    objectId: int | None = None
 
 
 class MapObjectLayers(QObject):
@@ -120,9 +121,21 @@ class MapObjectLayers(QObject):
         self.showMapObject(mapObject, time.monotonic())
 
     def showMapObject(self, mapObject: MapObject, receivedAt: float) -> None:
-        """Draw a map object, replacing the one with the same name."""
-        self.removeMapObject(mapObject.name)
+        """Draw a map object, replacing the one this message updates.
+
+        The same topic replaces, which is how a retained MQTT message works. The same
+        `id` from the same vehicle replaces too, even when the topic name changed, so
+        a vehicle can keep one planned path and send a new line for it.
+        """
         mark = self._mark(mapObject.agent)
+        for key, drawn in list(self._drawn.items()):
+            sameId = (
+                mapObject.objectId is not None
+                and drawn.objectId == mapObject.objectId
+                and drawn.owner == mark
+            )
+            if key == mapObject.name or sameId:
+                self.removeMapObject(key)
         layer = self._layerFor(mark, mapObject.shape)
 
         feature = QgsFeature(layer.fields())
@@ -133,7 +146,9 @@ class MapObjectLayers(QObject):
         layer.triggerRepaint()
 
         expiresAt = receivedAt + mapObject.duration if mapObject.duration > 0 else None
-        self._drawn[mapObject.name] = _DrawnMapObject(mark, layer, added.id(), expiresAt)
+        self._drawn[mapObject.name] = _DrawnMapObject(
+            mark, layer, added.id(), expiresAt, mapObject.objectId,
+        )
         if expiresAt is not None and not self._expiryTimer.isActive():
             self._expiryTimer.start()
 

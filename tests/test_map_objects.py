@@ -154,6 +154,39 @@ def test_same_name_replaces_and_new_name_adds(mapObjects):
     assert areas["survey-A"].geometry().centroid().asPoint().y() == pytest.approx(58.3)
 
 
+def test_same_id_from_the_same_vehicle_replaces(mapObjects):
+    first = _payload(
+        type="polyline",
+        line=[[58.25, 11.45], [58.26, 11.46]],
+        agent="sam1",
+        id=0,
+        duration="infinity",
+    )
+    updated = _payload(
+        type="polyline",
+        line=[[58.30, 11.50], [58.31, 11.51]],
+        agent="sam1",
+        id=0,
+    )
+    other = _payload(
+        type="polyline",
+        line=[[59.0, 12.0], [59.1, 12.1]],
+        agent="lolo1",
+        id=0,
+    )
+    parsed = parseMapObject("path-a-R", first)
+    assert parsed.objectId == 0
+    assert parsed.duration == 0
+
+    mapObjects.onMapObjectMessage("path-a-R", first)
+    mapObjects.onMapObjectMessage("path-b-R", updated)
+    mapObjects.onMapObjectMessage("path-c-R", other)
+
+    assert set(_drawn("Map paths", "sam1")) == {"path-b-R"}
+    assert set(_drawn("Map paths", "lolo1")) == {"path-c-R"}
+    assert _drawn("Map paths", "sam1")["path-b-R"].geometry().asPolyline()[0].y() == pytest.approx(58.30)
+
+
 def test_duration_runs_out(mapObjects):
     shortLived = parseMapObject("buoy-P", _payload(
         name="buoy-P",
@@ -198,9 +231,14 @@ def test_empty_message_clears_one_and_clear_removes_all(mapObjects):
     ("junk-P", _payload(type="area", area=[[0, 0], [0, 1], [1, 1]])),
     ("junk-P", _payload(type="point", lat=58.25, lon=11.45, color="red")),
     ("junk-P", _payload(type="point", lat=58.25, lon=11.45, duration=-1)),
+    ("junk-P", _payload(type="point", lat=58.25, lon=11.45, duration=False)),
+    ("junk-P", _payload(type="point", lat=58.25, lon=11.45, duration=True)),
     ("junk-P", b'{"type": "point", "lat": 58.25, "lon": 11.45, "duration": NaN}'),
     ("junk-P", _payload(type="point", lat=58.25, lon=11.45, agent=1)),
     ("junk-P", _payload(type="point", lat=58.25, lon=11.45, agent=["sam1"])),
+    ("junk-P", _payload(type="point", lat=58.25, lon=11.45, id=-1)),
+    ("junk-P", _payload(type="point", lat=58.25, lon=11.45, id=1.5)),
+    ("junk-P", _payload(type="point", lat=58.25, lon=11.45, id="0")),
     ("junk-P", b'{"type": "point", "lat": NaN, "lon": 11.45}'),
     ("junk-A", b'{"type": "circle", "lat": 58.25, "lon": 11.45, "radius": Infinity}'),
     ("junk-A", b'{"type": "circle", "lat": 58.25, "lon": 11.45, "radius": NaN}'),
