@@ -5,10 +5,14 @@ where the name ends in -P (point), -R (path) or -A (area: polygon or circle). A 
 same topic replaces the object; an empty one clears it, which is also how MQTT drops a retained message.
 
 `duration` is our own addition to the WARA-PS payload: seconds the object stays on the map after it
-arrives. Missing or 0 keeps it until it is replaced or cleared.
+arrives. Missing, 0, or `infinity` keeps it until it is replaced or cleared.
 
 `agent` is our own addition too: the name of the vehicle the object belongs to, the last segment
 of that vehicle's topic (`sam1`). Missing or blank belongs to no vehicle.
+
+`id` is ours as well: a whole number, 0 or more. The same id from the same vehicle replaces that
+object, so a planned path can be resent as `id` 0 with a new line. Another vehicle's 0 is its own
+object. Missing, and the topic name is what replaces, as WARA-PS already does.
 """
 import json
 import math
@@ -57,6 +61,8 @@ class MapObject:
     duration: float = 0.0
     # The vehicle it belongs to (`sam1`); None belongs to no vehicle.
     agent: str | None = None
+    # Same id from the same vehicle replaces the object. None means the topic name does.
+    objectId: int | None = None
 
 
 def mapObjectNameFromTopic(topic: str) -> str | None:
@@ -108,13 +114,11 @@ def parseMapObject(name: str, payload: bytes) -> MapObject:
             radius = float(data['radius'])
             if not math.isfinite(radius) or radius <= 0:
                 raise ValueError(f'radius must be a positive number, got {radius}')
-        duration = float(data.get('duration', 0))
+        duration = _duration(data.get('duration', 0))
     except KeyError as e:
         raise ValueError(f'a {shape} needs {e}') from e
     except TypeError as e:
         raise ValueError(str(e)) from e
-    if not math.isfinite(duration) or duration < 0:
-        raise ValueError(f'duration must be a number of seconds, 0 or more, got {duration}')
 
     color = data.get('color')
     if color is not None and not (isinstance(color, str) and webColorPattern.match(color)):
@@ -127,6 +131,8 @@ def parseMapObject(name: str, payload: bytes) -> MapObject:
     elif not isinstance(agent, str):
         raise ValueError(f'agent must be a vehicle name, got {agent!r}')
 
+    objectId = _objectId(data.get('id'))
+
     return MapObject(
         name=name,
         shape=shape,
@@ -135,4 +141,32 @@ def parseMapObject(name: str, payload: bytes) -> MapObject:
         color=color,
         duration=duration,
         agent=agent,
+        objectId=objectId,
     )
+
+
+def _duration(raw: object) -> float:
+    """Seconds on the map. `infinity` and 0 both mean until replaced or cleared."""
+    if isinstance(raw, str) and raw.strip().lower() == 'infinity':
+        return 0.0
+    # bool is an int, and float(True) is 1. A duration is a number of seconds.
+    if isinstance(raw, bool):
+        raise ValueError(f'duration must be a number of seconds, 0 or more, got {raw!r}')
+    try:
+        duration = float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as e:
+        raise ValueError(f'duration must be a number of seconds, 0 or more, got {raw!r}') from e
+    if math.isinf(duration) and duration > 0:
+        return 0.0
+    if not math.isfinite(duration) or duration < 0:
+        raise ValueError(f'duration must be a number of seconds, 0 or more, got {raw!r}')
+    return duration
+
+
+def _objectId(raw: object) -> int | None:
+    """A whole number, 0 or more. Missing means the topic name is the identity."""
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        raise ValueError(f'id must be a whole number, 0 or more, got {raw!r}')
+    return raw
