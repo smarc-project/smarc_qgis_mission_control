@@ -135,52 +135,41 @@ def _markersShown(topic: str) -> bool:
     return renderer.categories()[renderer.categoryIndexForLabel(topic)].renderState()
 
 
-def test_vehicles_come_back_on_the_map_when_their_layer_is_deleted(qgis_app, fleet):
-    states, manager = fleet
-    for lon in range(3):
-        states.move(SAM, float(lon), 59.0)
-    manager.onShowOnMapChanged(SAM, False)
+def _noTrackLeft() -> None:
+    scene = qgis.utils.iface.mapCanvas().scene()
+    bands = [item for item in scene.items() if isinstance(item, QgsRubberBand)]
+    assert bands
+    assert all(band.numberOfVertices() == 0 and not band.isVisible() for band in bands)
+
+
+def test_a_cleared_project_keeps_the_vehicle_layer_gone(qgis_app, fleet):
+    states, _manager = fleet
+    states.move(SAM, 0.0, 59.0)
     states.move(LOLO, 10.0, 58.0)
     project = QgsProject.instance()
-    project.setDirty(False)
 
     # What Project > New and Project > Open do to every layer first.
     project.clear()
-    # The rebuild waits for the next event-loop turn, when Project > New or Open is done.
     qgis_app.processEvents()
+    # A position that arrives after the clear must not draw, and must not fail.
+    states.move(SAM, 1.0, 59.0)
 
-    # Each track starts again from where its vehicle is now.
-    assert _track(SAM) == [(2.0, True)]
-    assert _track(LOLO) == [(10.0, True)]
-    # The live view's checkboxes still say what is drawn.
-    assert not _markersShown(SAM)
-    assert _markersShown(LOLO)
-    # Our layer is not the user's work: no save prompt for it.
-    assert not project.isDirty()
+    assert project.mapLayersByName("SMaRCVehiclePositionLayer") == []
+    _noTrackLeft()
 
-    # The same for a layer removed by anything else.
-    states.move(LOLO, 11.0, 58.0)
+
+def test_removing_the_vehicle_layer_keeps_it_gone(qgis_app, fleet):
+    states, _manager = fleet
+    states.move(SAM, 0.0, 59.0)
+    project = QgsProject.instance()
     [layer] = project.mapLayersByName("SMaRCVehiclePositionLayer")
+
     project.removeMapLayer(layer.id())
     qgis_app.processEvents()
-
-    assert _track(LOLO) == [(11.0, True)]
-    assert not _markersShown(SAM)
-    assert not project.isDirty()
-
-
-def test_a_vehicle_that_moves_before_the_rebuild_is_drawn_once(qgis_app, fleet):
-    states, manager = fleet
-    states.move(SAM, 0.0, 59.0)
-    onePosition = _bandPoints()
-
-    QgsProject.instance().clear()
-    # MQTT can deliver while QGIS is still reading an opened project.
     states.move(SAM, 1.0, 59.0)
-    qgis_app.processEvents()
 
-    assert _track(SAM) == [(1.0, True)]
-    assert _bandPoints() == onePosition
+    assert project.mapLayersByName("SMaRCVehiclePositionLayer") == []
+    _noTrackLeft()
 
 
 def test_unchecking_a_vehicle_hides_its_track_and_checking_brings_it_back(fleet):
