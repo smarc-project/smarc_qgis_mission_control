@@ -31,6 +31,9 @@ class MissionContext(QObject):
 
     _missionDocuments: dict[UUID, MissionDocument]
     _activeDocument: UUID | None
+    # The document whose signals are connected, so disconnecting it (on a switch and in
+    # cleanup) never depends on what the active uuid maps to.
+    _boundDocument: MissionDocument | None
     mapManager: MissionMapManager
 
     def __init__(self, parent: QObject | None = None):
@@ -38,10 +41,14 @@ class MissionContext(QObject):
 
         self._missionDocuments = {}
         self._activeDocument = None
+        self._boundDocument = None
         self.mapManager = MissionMapManager(self)
         self.mapManager.initialWaypointPicked.connect(self.onInitialWaypointPicked)
 
-    def _unbindDocument(self, doc: MissionDocument):
+    def _unbindDocument(self) -> None:
+        doc = self._boundDocument
+        if doc is None:
+            return
         doc.editModeChanged.disconnect(self.editModeChanged)
         doc.editingStarted.disconnect(self.editingStarted)
         doc.editingFinished.disconnect(self.editingFinished)
@@ -49,8 +56,10 @@ class MissionContext(QObject):
         doc.beforeTaskAdded.disconnect(self.beforeTaskAdded)
         doc.taskAdded.disconnect(self.taskAdded)
         doc.taskDeleted.disconnect(self.taskDeleted)
+        self._boundDocument = None
 
-    def _bindDocument(self, doc: MissionDocument):
+    def _bindDocument(self, doc: MissionDocument) -> None:
+        self._unbindDocument()
         doc.editModeChanged.connect(self.editModeChanged)
         doc.editingStarted.connect(self.editingStarted)
         doc.editingFinished.connect(self.editingFinished)
@@ -58,6 +67,7 @@ class MissionContext(QObject):
         doc.beforeTaskAdded.connect(self.beforeTaskAdded)
         doc.taskAdded.connect(self.taskAdded)
         doc.taskDeleted.connect(self.taskDeleted)
+        self._boundDocument = doc
 
     def activeDocument(self) -> MissionDocument | None:
         if self._activeDocument is None:
@@ -76,16 +86,32 @@ class MissionContext(QObject):
 
         self.loadMissionFromFile(p)
 
-    def loadMissionFromFile(self, path: str | Path):
-        # TODO: check if already loaded
-        doc = MissionDocument.fromFile(Path(path), self)
-        self._missionDocuments[doc.plan.uuid] = doc
+    def loadMissionFromFile(self, path: str | Path) -> bool:
+        """Open the mission plan in the file.
+
+        Returns False when a mission with the file's plan uuid is already open. That
+        mission is made active instead and the file is not read into it, so its changes
+        not yet saved are kept.
+        """
+        p = Path(path)
+        with p.open() as fp:
+            plan = MissionPlan.fromJson(json.load(fp))
+        if plan.uuid in self._missionDocuments:
+            # A second document for the plan would clear the open one's layer group and
+            # leave two missions under one uuid.
+            if plan.uuid != self._activeDocument:
+                self.changeActiveMission(plan.uuid)
+            return False
+
+        doc = MissionDocument(plan, p, self)
+        self._missionDocuments[plan.uuid] = doc
 
         if len(self._missionDocuments) == 1:
             # First mission plan
             self.firstMissionLoaded.emit(doc)
 
         self.missionLoaded.emit(doc)
+        return True
 
     def saveMission(self):
         doc = self.activeDocument()
@@ -97,11 +123,6 @@ class MissionContext(QObject):
 
     @pyqtSlot(UUID)
     def changeActiveMission(self, planUuid: UUID):
-        # Disconnect signals from the old document, connect to the new document
-        doc = self.activeDocument()
-        if doc is not None:
-            self._unbindDocument(doc)
-
         assert(planUuid in self._missionDocuments)
         self._activeDocument = planUuid
 
@@ -164,5 +185,6 @@ class MissionContext(QObject):
         for doc in self._missionDocuments.values():
             doc.layerBridge.cleanup()
 
+        self._unbindDocument()
         self._missionDocuments.clear()
         self._activeDocument = None
