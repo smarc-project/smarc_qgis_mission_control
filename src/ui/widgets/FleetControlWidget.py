@@ -232,8 +232,7 @@ class FleetControlWidget(QFrame):
                 # A task started without a description (start-task allows it) is just "a task".
                 what = f"\u201c{task.description}\u201d" if task.description else "a task"
                 lines.append(
-                    f"Not sent to {vehicleTopic.split('/')[-1]}: its {task.type} server "
-                    f"is running {what}{status}."
+                    f"Targeted {task.type} server on {vehicleTopic.split('/')[-1]} is busy ({what}{status})"
                 )
         if replaced:
             names = ", ".join(sorted(t.split('/')[-1] for t in replaced))
@@ -244,8 +243,7 @@ class FleetControlWidget(QFrame):
         box.setText("\n".join(lines))
         several = sum(len(tasks) for tasks in blocking.values()) > 1
         box.setInformativeText(
-            f"Override aborts the running {'tasks' if several else 'task'} and sends this plan "
-            f"once {'each vehicle reports its server' if len(blocking) > 1 else 'the vehicle reports the server'} free."
+            f"Request override?"
         )
         overrideButton = box.addButton("Override", QMessageBox.DestructiveRole)
         box.setDefaultButton(box.addButton(QMessageBox.Cancel))
