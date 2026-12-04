@@ -16,6 +16,10 @@ from .FleetControlWidget import FleetControlWidget
 from .LiveViewWidget import LiveViewWidget
 from .MissionPlanWidget import MissionPlanWidget
 
+# Shown in the mission box when none is open. The box's placeholder text does not
+# paint once the box is disabled.
+_NO_MISSION = "No mission plan loaded."
+
 
 class MissionControlDockWidget(QgsDockWidget):
     def __init__(self, missionContext: MissionContext, fleetContext: FleetContext,
@@ -79,6 +83,7 @@ class MissionControlDockWidget(QgsDockWidget):
             self.ui.tabMissionPlan.onActiveMissionChanged
         )
         self._missionContext.activeMissionChanged.connect(self._selectActiveMission)
+        self._missionContext.missionClosed.connect(self.onMissionClosed)
         # self._missionContext.loadMissionPlanFromFile(
         #     '/opt/workspace/references/mission-plans/seq-go_out_and_loiter.json'
         # )
@@ -116,7 +121,12 @@ class MissionControlDockWidget(QgsDockWidget):
         self.ui.buttonNewMissionPlan.clicked.connect(self.onNewMissionPlan)
         self.ui.buttonOpenMissionPlan.clicked.connect(self.onOpenMissionPlan)
         self.ui.buttonSaveMissionPlan.clicked.connect(self.onSaveMissionPlan)
-        # self.ui.buttonSaveMissionPlanAs.clicked.connect(self.onSaveMissionPlanAs)
+        # No action yet, so it is not on the bar.
+        self.ui.buttonSaveMissionPlanAs.hide()
+
+        # The placeholder text does not paint once the box is disabled, so the
+        # empty state is a real row. It has no mission uuid.
+        self.ui.missionPlanComboBox.addItem(_NO_MISSION)
 
         self.ui.missionPlanComboBox.currentIndexChanged.connect(
             lambda index: self._missionContext.changeActiveMission(
@@ -154,11 +164,38 @@ class MissionControlDockWidget(QgsDockWidget):
         # self.ui.buttonSaveMissionPlanAs.setEnabled(True)
 
     @pyqtSlot(MissionDocument)
+    def onMissionClosed(self, doc: MissionDocument) -> None:
+        box = self.ui.missionPlanComboBox
+        box.blockSignals(True)
+        index = box.findData(doc.plan.uuid)
+        if index >= 0:
+            box.removeItem(index)
+        active = self._missionContext.activeDocument()
+        if active is None:
+            box.clear()
+            box.addItem(_NO_MISSION)
+            box.setCurrentIndex(0)
+            box.setEnabled(False)
+            self.ui.buttonEditMissionPlan.setEnabled(False)
+            self.ui.buttonSaveMissionPlan.setEnabled(False)
+            self.ui.buttonEditMissionPlan.blockSignals(True)
+            self.ui.buttonEditMissionPlan.setChecked(False)
+            self.ui.buttonEditMissionPlan.blockSignals(False)
+            self.ui.tabMissionPlan.clearMission()
+        else:
+            box.setCurrentIndex(box.findData(active.plan.uuid))
+        box.blockSignals(False)
+
+    @pyqtSlot(MissionDocument)
     def onMissionLoaded(self, doc: MissionDocument):
         # TODO: filename as name in combo box
-        self.ui.missionPlanComboBox.addItem(doc.path.stem, doc.plan.uuid)
-        index = self.ui.missionPlanComboBox.count() - 1
-        self.ui.missionPlanComboBox.setCurrentIndex(index)
+        box = self.ui.missionPlanComboBox
+        if box.count() and box.itemData(0) is None:
+            box.blockSignals(True)
+            box.removeItem(0)
+            box.blockSignals(False)
+        box.addItem(doc.path.stem, doc.plan.uuid)
+        box.setCurrentIndex(box.count() - 1)
 
     @pyqtSlot(MissionDocument)
     def _selectActiveMission(self, doc: MissionDocument) -> None:
@@ -213,6 +250,11 @@ class MissionControlDockWidget(QgsDockWidget):
     def onEditModeChanged(self, editMode: bool):
         self.ui.missionPlanComboBox.setDisabled(editMode)
         self.ui.fileButtons.setDisabled(editMode)
+        # The button follows the mode. Signals stay blocked so this does not
+        # open the commit dialog.
+        self.ui.buttonEditMissionPlan.blockSignals(True)
+        self.ui.buttonEditMissionPlan.setChecked(editMode)
+        self.ui.buttonEditMissionPlan.blockSignals(False)
 
     @pyqtSlot()
     def onNewMissionPlan(self):

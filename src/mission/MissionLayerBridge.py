@@ -23,7 +23,7 @@ from qgis.core import (  #QgsTextBackgroundSettings,
 )
 
 from qgis.PyQt import sip
-from qgis.PyQt.QtCore import QObject, QTimer, QVariant, pyqtSignal, pyqtSlot  #, QSizeF
+from qgis.PyQt.QtCore import QObject, QVariant, pyqtSignal, pyqtSlot  #, QSizeF
 from qgis.PyQt.QtGui import QColor
 
 from ..compat import StrEnum, assert_never
@@ -74,7 +74,7 @@ class MissionLayerBridge(QObject):
     waypointAdded = pyqtSignal(UUID, UUID, QgsPointXY)
     waypointDeleted = pyqtSignal(UUID)
     # QGIS is about to delete the waypoint layer, with its edit mode and undo steps.
-    # The layers are made again from the plan once QGIS is done (see _rebuildTimer).
+    # The mission closes. The layers are not drawn again into the new project.
     beforeWaypointLayerDeleted = pyqtSignal()
 
     _fidToWaypointUuid: dict[int, UUID]
@@ -86,31 +86,16 @@ class MissionLayerBridge(QObject):
     _layerGroup: QgsLayerTreeGroup
     _waypointLayer: QgsVectorLayer
     tracks: MissionTracks
-    _active: bool
-    _rebuildTimer: QTimer
 
     def __init__(self, plan: MissionPlan, parent: QObject | None = None) -> None:
         super().__init__(parent)
 
         self._plan = plan
-        self._active = True
-        # Project > Open clears the project and then reads the new one in the same call,
-        # so layers made during the clear would be wiped again. Rebuild on the next
-        # event-loop turn, when QGIS is done.
-        self._rebuildTimer = QTimer(self)
-        self._rebuildTimer.setSingleShot(True)
-        self._rebuildTimer.setInterval(0)
-        self._rebuildTimer.timeout.connect(self._rebuildLayersIfDeleted)
         self._buildLayers()
 
     @property
     def waypointLayer(self) -> QgsVectorLayer:
-        """
-        The mission's waypoint layer. Project > New or Open, or removing the layer,
-        deletes it while the mission stays open, so it is made again from the plan.
-        """
-        # Read before the timer fires, e.g. by a slot QGIS calls during the same clear.
-        self._rebuildLayersIfDeleted()
+        """The mission's waypoint layer. Gone once QGIS deletes it."""
         return self._waypointLayer
 
     def _buildLayers(self) -> None:
@@ -126,22 +111,6 @@ class MissionLayerBridge(QObject):
         self.waypointLayer.setMapTipTemplate(
             '<b>Tolerance:</b> [% "tolerance" %] m'
         )
-
-    @pyqtSlot()
-    def _rebuildLayersIfDeleted(self) -> None:
-        if not sip.isdeleted(self._waypointLayer):
-            return
-        # The old tracks still listen to the document. Delete them now, not on the next
-        # event-loop turn, or the edit that got us here reaches their deleted layer.
-        sip.delete(self.tracks)
-        qgs = QgsProject.instance()
-        # Our layers are not the user's work: drawing them into a new or opened project
-        # must not make QGIS ask to save it.
-        wasDirty = qgs.isDirty()
-        self._buildLayers()
-        self.setActive(self._active)
-        self.tracks.setActive(self._active)
-        qgs.setDirty(wasDirty)
 
     def _setupLayerGroup(self, planUuid: UUID) -> None:
         # Find or create the SMaRCMissions group at the top of the layer tree
@@ -215,8 +184,6 @@ class MissionLayerBridge(QObject):
         return QgsSingleSymbolRenderer(symbol)
 
     def setActive(self, active: bool = True) -> None:
-        # Kept for a rebuild, whose new layer would otherwise draw in the default style.
-        self._active = active
         opacity = 1.0 if active else 0.4
         self.waypointLayer.setOpacity(opacity)
 
@@ -300,7 +267,6 @@ class MissionLayerBridge(QObject):
 
         # Register layer callbacks
         self.waypointLayer.willBeDeleted.connect(self.beforeWaypointLayerDeleted)
-        self.waypointLayer.willBeDeleted.connect(self._rebuildTimer.start)
         self.waypointLayer.featureAdded.connect(self.onFeatureAdded)
         self.waypointLayer.featureDeleted.connect(self.onFeatureDeleted)
         self.waypointLayer.geometryChanged.connect(self.onGeometryChanged)
@@ -515,14 +481,9 @@ class MissionLayerBridge(QObject):
     def cleanup(self) -> None:
         qgs = QgsProject.instance()
 
-        # A rebuild queued by QGIS shutdown or Project > New or Open would put the
-        # layers back after we are gone.
-        self._rebuildTimer.stop()
-        # Read _waypointLayer: the property would make a deleted layer again.
         if not sip.isdeleted(self._waypointLayer):
-            # Unloading is not the user losing the layer: no edit-mode change, no rebuild.
+            # Unloading is not the user losing the layer: no edit-mode change.
             self._waypointLayer.willBeDeleted.disconnect(self.beforeWaypointLayerDeleted)
-            self._waypointLayer.willBeDeleted.disconnect(self._rebuildTimer.start)
             qgs.removeMapLayer(self._waypointLayer.id())
 
         # Deleted already by QGIS shutdown or Project > New or Open
