@@ -54,6 +54,8 @@ class WaypointListModel(SchemaBasedModel):
         self._doc.waypointAdded.connect(self.onWaypointAdded)
         self._doc.beforeWaypointDeleted.connect(self.onBeforeWaypointDeleted)
         self._doc.waypointDeleted.connect(self.onWaypointDeleted)
+        self._doc.beforeWaypointReordered.connect(self.onBeforeWaypointReordered)
+        self._doc.waypointReordered.connect(self.onWaypointReordered)
 
     def unbind(self):
         if self._doc is not None:
@@ -62,6 +64,8 @@ class WaypointListModel(SchemaBasedModel):
             self._doc.waypointAdded.disconnect(self.onWaypointAdded)
             self._doc.beforeWaypointDeleted.disconnect(self.onBeforeWaypointDeleted)
             self._doc.waypointDeleted.disconnect(self.onWaypointDeleted)
+            self._doc.beforeWaypointReordered.disconnect(self.onBeforeWaypointReordered)
+            self._doc.waypointReordered.disconnect(self.onWaypointReordered)
 
         self._doc = None
         self._task = None
@@ -178,6 +182,34 @@ class WaypointListModel(SchemaBasedModel):
 
         self.endRemoveRows()
 
+    @pyqtSlot(UUID, str, UUID, int, int)
+    def onBeforeWaypointReordered(self, taskUuid: UUID, fieldName: str,
+                                  waypointUuid: UUID, fromIndex: int,
+                                  toIndex: int) -> None:
+        if self._doc is None or self._task is None or not self._isList:
+            return
+
+        if taskUuid != self._task.uuid or fieldName != self._fieldName:
+            # Change to a task/field not managed by this model
+            return
+
+        # A move, not a remove and insert, so the view keeps the row selected.
+        # Qt counts the destination before the row leaves: moving down, that is one past.
+        destination = toIndex + 1 if toIndex > fromIndex else toIndex
+        self.beginMoveRows(QModelIndex(), fromIndex, fromIndex, QModelIndex(), destination)
+
+    @pyqtSlot(UUID, str, UUID, int, int)
+    def onWaypointReordered(self, taskUuid: UUID, fieldName: str, waypointUuid: UUID,
+                            fromIndex: int, toIndex: int) -> None:
+        if self._doc is None or self._task is None or not self._isList:
+            return
+
+        if taskUuid != self._task.uuid or fieldName != self._fieldName:
+            # Change to a task/field not managed by this model
+            return
+
+        self.endMoveRows()
+
     def deleteWaypointsAtRows(self, rows: list[int]):
         if self._doc is None or self._task is None or not self._isList:
             return
@@ -192,3 +224,13 @@ class WaypointListModel(SchemaBasedModel):
 
         uuids = [self.item(row).uuid for row in rows]
         self._doc.deleteWaypoints(uuids)
+
+    def reorderWaypointsAtRows(self, rows: list[int], step: int) -> None:
+        if self._doc is None or self._task is None or not self._isList:
+            return
+
+        if not self.isEditable():
+            return
+
+        assert(self._fieldName is not None)
+        self._doc.reorderWaypoints(self._task.uuid, self._fieldName, rows, step)

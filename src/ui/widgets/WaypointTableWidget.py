@@ -117,17 +117,25 @@ class WaypointTableWidget(QWidget):
         rotateWaypointsAction.toggled.connect(self.onRotateWaypointsToggled)
         rotateWaypointsAction.setEnabled(False)
         self.ui.buttonRotateWaypoints.setDefaultAction(rotateWaypointsAction)
-        # Waypoints come and go without a selection change.
-        for signal in (self._model.rowsInserted, self._model.rowsRemoved, self._model.modelReset):
-            signal.connect(self._refreshRotateEnabled)
         # Button "Move Up"
         self.ui.buttonMoveWaypointUp.setIcon(
             QgsApplication.getThemeIcon('mActionArrowUp.svg')
         )
+        # The model moves the rows, so the selection follows the waypoints.
+        self.ui.buttonMoveWaypointUp.clicked.connect(
+            lambda: self._model.reorderWaypointsAtRows(self._selectedRows(), -1))
         # Button "Move Down"
         self.ui.buttonMoveWaypointDown.setIcon(
             QgsApplication.getThemeIcon('mActionArrowDown.svg')
         )
+        self.ui.buttonMoveWaypointDown.clicked.connect(
+            lambda: self._model.reorderWaypointsAtRows(self._selectedRows(), 1))
+        # Waypoints come, go and move without a selection change, and that changes what
+        # Rotate turns and where the selected ones can move.
+        for signal in (self._model.rowsInserted, self._model.rowsRemoved, self._model.rowsMoved,
+                       self._model.modelReset):
+            signal.connect(self._refreshRotateEnabled)
+            signal.connect(self._refreshMoveUpDownEnabled)
 
         # Ensure correct state for buttons
         self.onWaypointSelectionChanged(None, None)
@@ -158,10 +166,7 @@ class WaypointTableWidget(QWidget):
             self._moveWaypointAction.setChecked(False)
         if self._rotateWaypointsAction.isChecked():
             self._rotateWaypointsAction.setChecked(False)
-        # TODO
-        # self.ui.buttonMoveWaypointUp.setEnabled(bool(rows) and rows[0].row() > 0)
-        # self.ui.buttonMoveWaypointDown.setEnabled(bool(rows) \
-        #     and rows[-1].row() < len(self._model.items()) - 1)
+        self._refreshMoveUpDownEnabled()
 
     @pyqtSlot()
     def onEditingAboutToFinish(self):
@@ -191,6 +196,17 @@ class WaypointTableWidget(QWidget):
             self._fieldName,
             state
         )
+
+    def _selectedRows(self) -> list[int]:
+        """The selected rows, top first."""
+        return sorted(index.row() for index in self.ui.waypointTable.selectionModel().selectedRows())
+
+    @pyqtSlot()
+    def _refreshMoveUpDownEnabled(self) -> None:
+        rows = self._selectedRows()
+        self.ui.buttonMoveWaypointUp.setEnabled(bool(rows) and rows[0] > 0)
+        self.ui.buttonMoveWaypointDown.setEnabled(
+            bool(rows) and rows[-1] < self._model.rowCount() - 1)
 
     @pyqtSlot()
     def onRemoveWaypointClicked(self) -> None:
