@@ -135,6 +135,43 @@ def _markersShown(topic: str) -> bool:
     return renderer.categories()[renderer.categoryIndexForLabel(topic)].renderState()
 
 
+def _noTrackLeft() -> None:
+    scene = qgis.utils.iface.mapCanvas().scene()
+    bands = [item for item in scene.items() if isinstance(item, QgsRubberBand)]
+    assert bands
+    assert all(band.numberOfVertices() == 0 and not band.isVisible() for band in bands)
+
+
+def test_a_cleared_project_keeps_the_vehicle_layer_gone(qgis_app, fleet):
+    states, _manager = fleet
+    states.move(SAM, 0.0, 59.0)
+    states.move(LOLO, 10.0, 58.0)
+    project = QgsProject.instance()
+
+    # What Project > New and Project > Open do to every layer first.
+    project.clear()
+    qgis_app.processEvents()
+    # A position that arrives after the clear must not draw, and must not fail.
+    states.move(SAM, 1.0, 59.0)
+
+    assert project.mapLayersByName("SMaRCVehiclePositionLayer") == []
+    _noTrackLeft()
+
+
+def test_removing_the_vehicle_layer_keeps_it_gone(qgis_app, fleet):
+    states, _manager = fleet
+    states.move(SAM, 0.0, 59.0)
+    project = QgsProject.instance()
+    [layer] = project.mapLayersByName("SMaRCVehiclePositionLayer")
+
+    project.removeMapLayer(layer.id())
+    qgis_app.processEvents()
+    states.move(SAM, 1.0, 59.0)
+
+    assert project.mapLayersByName("SMaRCVehiclePositionLayer") == []
+    _noTrackLeft()
+
+
 def test_unchecking_a_vehicle_hides_its_track_and_checking_brings_it_back(fleet):
     states, manager = fleet
     for lon in range(3):

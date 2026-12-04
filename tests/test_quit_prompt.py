@@ -53,3 +53,15 @@ def test_an_already_changed_project_stays_changed(qgis_app, monkeypatch):
         manager.cleanup()
         project.removeMapLayer(mine.id())
         window.close()
+
+
+def test_unloading_after_qgis_cleared_the_project_leaves_no_layer(qgis_app, monkeypatch):
+    # Project > Exit clears the project before plugins unload.
+    manager, window = _start(monkeypatch)
+    QgsProject.instance().clear()
+
+    manager.cleanup()
+    qgis_app.processEvents()
+
+    assert not QgsProject.instance().mapLayersByName(LAYER)
+    window.close()

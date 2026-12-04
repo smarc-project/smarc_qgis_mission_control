@@ -6,6 +6,7 @@ from qgis.core import (
     QgsFeature,
     QgsField,
     QgsGeometry,
+    QgsMapLayer,
     QgsMarkerSymbol,
     QgsPointXY,
     QgsProject,
@@ -21,6 +22,7 @@ from qgis.core import (
 from qgis.gui import QgsRubberBand
 from qgis.utils import iface
 
+from qgis.PyQt import sip
 from qgis.PyQt.QtCore import QObject, QVariant, pyqtSignal, pyqtSlot
 from qgis.PyQt.QtGui import QColor
 
@@ -49,13 +51,17 @@ class FleetMapManager(QObject):
     vehicleExpired = pyqtSignal(str)
     vehicleUpdated = pyqtSignal(str)
 
-    _waypointLayer: QgsVectorLayer | None = None
+    # None again after Project > New or Open deletes it. A later position does not draw.
+    _positionLayer: QgsVectorLayer | None
 
     def __init__(self, fleetState: FleetState, parent: QObject | None):
         super().__init__(parent)
 
         self._vehicles: dict[str, VehicleMapObject] = {}
         self._trackLength = DEFAULT_TRACK_LENGTH
+        self._positionLayer = None
+        # Not the layer's willBeDeleted: that comes from its destructor, too late to read it.
+        QgsProject.instance().layerWillBeRemoved[QgsMapLayer].connect(self._dropDeletedLayer)
         # If a layer is created at this point, it will mark QgsProject as dirty. This
         # will cause a popup to appear asking the user whether they want to save or
         # discard their project changes -- even if no project is loaded!
@@ -74,6 +80,31 @@ class FleetMapManager(QObject):
         self._fleetState.vehicleDiscovered.connect(self.onVehicleDiscovered)
         self._fleetState.vehicleUpdated.connect(self.onVehicleUpdated)
 
+    @property
+    def _waypointLayer(self) -> QgsVectorLayer | None:
+        """The vehicle-position layer.
+
+        None until QGIS has finished starting, and None again once Project > New
+        or Open has deleted it.
+        """
+        if self._positionLayer is not None and sip.isdeleted(self._positionLayer):
+            self._positionLayer = None
+        return self._positionLayer
+
+    # No @pyqtSlot: this QGIS refuses a decorated slot for a QgsMapLayer* signal.
+    def _dropDeletedLayer(self, layer: QgsMapLayer) -> None:
+        # The layer is the user's to clear with the project. Forget it, and take the
+        # track lines with it: those are canvas items, so the clear leaves them behind.
+        if layer is not self._positionLayer:
+            return
+        for vehicle in self._vehicles.values():
+            vehicle.trackRubberBand.reset()
+            vehicle.trackRubberBand.setVisible(False)
+            vehicle.lastLatitude = None
+            vehicle.lastLongitude = None
+            vehicle.fids.clear()
+        self._positionLayer = None
+
     @pyqtSlot()
     def _setupWaypointLayer(self):
         qgs = QgsProject.instance()
@@ -85,7 +116,7 @@ class FleetMapManager(QObject):
         qgs.removeMapLayers([l.id() for l in matching])
 
         # Setup our layer
-        self._waypointLayer = QgsVectorLayer(
+        self._positionLayer = QgsVectorLayer(
             'point?crs=epsg:4326',
             'SMaRCVehiclePositionLayer',
             'memory'
@@ -196,34 +227,26 @@ class FleetMapManager(QObject):
 
     @pyqtSlot(str)
     def onVehicleDiscovered(self, vehicleTopic: str):
-        if vehicleTopic not in self._vehicles:
-            rb = QgsRubberBand(iface.mapCanvas())
-            rb.setColor(QColor(0x7F, 0x7F, 0x7F, 200))
+        # The layer is gone after Project > New or Open, or after it was removed.
+        # A vehicle that shows up then is not drawn, and it does not leave a track line.
+        if vehicleTopic in self._vehicles or self._waypointLayer is None:
+            return
 
-            state = self._fleetState.vehicleState(vehicleTopic)
-            assert(state)
-            
-            symbol = self._createVehicleSymbol(vehicleTopic, state.mapColor)
+        state = self._fleetState.vehicleState(vehicleTopic)
+        assert(state)
 
-            category = QgsRendererCategory(vehicleTopic, symbol, vehicleTopic, True) # default render state off/false
-            
-            # do not explode if the layer doesnt exist...
-            if self._waypointLayer is None:
-                print("Error: Waypoint layer not initialized")
-                return
-            
-            renderer = self._waypointLayer.renderer()
-            if renderer is None:
-                print("Error: Waypoint layer has no renderer")
-                return 
-            
-            self._waypointLayer.renderer().addCategory(category)
+        symbol = self._createVehicleSymbol(vehicleTopic, state.mapColor)
+        # A new vehicle starts shown.
+        category = QgsRendererCategory(vehicleTopic, symbol, vehicleTopic, True)
+        self._waypointLayer.renderer().addCategory(category)
 
-            vehicle = VehicleMapObject(
-                vehicleTopic=vehicleTopic,
-                trackRubberBand=rb,
-            )
-            self._vehicles[vehicleTopic] = vehicle
+        rb = QgsRubberBand(iface.mapCanvas())
+        rb.setColor(QColor(0x7F, 0x7F, 0x7F, 200))
+        vehicle = VehicleMapObject(
+            vehicleTopic=vehicleTopic,
+            trackRubberBand=rb,
+        )
+        self._vehicles[vehicleTopic] = vehicle
 
     @pyqtSlot(str)
     def onVehicleUpdated(self, vehicleTopic: str):
@@ -236,6 +259,9 @@ class FleetMapManager(QObject):
             # update probably ran before discovery, ignore...
             return
 
+        if self._waypointLayer is None:
+            return
+
         vehicle = self._vehicles[vehicleTopic]
         if state.latitude == vehicle.lastLatitude and \
             state.longitude == vehicle.lastLongitude:
@@ -245,9 +271,6 @@ class FleetMapManager(QObject):
 
         assert(state.latitude)
         assert(state.longitude)
-        if self._waypointLayer is None:
-            print("Error: Waypoint layer not initialized at vehicle update!")
-            return
 
         vehicle.lastLatitude = state.latitude
         vehicle.lastLongitude = state.longitude
@@ -313,7 +336,6 @@ class FleetMapManager(QObject):
     @pyqtSlot(str, bool)
     def onShowOnMapChanged(self, vehicleTopic: str, shown: bool) -> None:
         if self._waypointLayer is None:
-            print("Error: Waypoint layer not initialized on map changed!")
             return
         
         catIdx = self._waypointLayer.renderer().categoryIndexForLabel(vehicleTopic)
@@ -331,7 +353,6 @@ class FleetMapManager(QObject):
     @pyqtSlot(str, QColor)
     def onMapColorChanged(self, vehicleTopic: str, color: QColor):
         if self._waypointLayer is None:
-            print("Error: Waypoint layer not initialized on map color changed!")
             return
         
         catIdx = self._waypointLayer.renderer().categoryIndexForLabel(vehicleTopic)
@@ -359,7 +380,6 @@ class FleetMapManager(QObject):
             return
 
         if self._waypointLayer is None:
-            print("Error: Waypoint layer not initialized in onLookAtRequested!")
             return
 
         iface.mapCanvas().zoomToFeatureIds(self._waypointLayer, [vehicle.lastFid])
@@ -367,7 +387,6 @@ class FleetMapManager(QObject):
 
     def clearAllVehicleMarkers(self):
         if self._waypointLayer is None:
-            print("Error: Waypoint layer not initialized on clear all!")
             return
 
         # Clear all features from the vector layer
@@ -382,17 +401,10 @@ class FleetMapManager(QObject):
             vehicle.fids.clear()
 
     def cleanup(self) -> None:
-        if self._waypointLayer is None:
-            return
-
         qgs = QgsProject.instance()
+        qgs.layerWillBeRemoved[QgsMapLayer].disconnect(self._dropDeletedLayer)
+        # Deleted already by QGIS shutdown or Project > New or Open.
+        if self._positionLayer is not None and not sip.isdeleted(self._positionLayer):
+            qgs.removeMapLayer(self._positionLayer.id())
 
-        try:
-            layerId = self._waypointLayer.id()
-        except RuntimeError:
-            # Layer may have been removed externally, e.g. during QGIS shutdown
-            pass
-        else:
-            qgs.removeMapLayer(layerId)
-
-        self._waypointLayer = None
+        self._positionLayer = None
