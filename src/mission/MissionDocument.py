@@ -81,6 +81,10 @@ class MissionDocument(QObject):
         self.path = Path(path)
         self.index = MissionIndex.fromMissionPlan(plan)
         self.layerBridge = MissionLayerBridge(plan, self)
+        # Edit mode and the undo steps that would roll the plan back go with the layer.
+        # Widgets leave edit mode now, before an edit can reach a layer that is not
+        # editing. The plan keeps the edits made so far.
+        self.layerBridge.beforeWaypointLayerDeleted.connect(self._leaveEditMode)
         self._keepalive_undo = []
 
     @classmethod
@@ -106,7 +110,9 @@ class MissionDocument(QObject):
             self.layerBridge.waypointLayer.commitChanges()
         else:
             self.layerBridge.waypointLayer.rollBack()
+        self._leaveEditMode()
 
+    def _leaveEditMode(self) -> None:
         # Drop keepalive command references
         self._keepalive_undo = []
 

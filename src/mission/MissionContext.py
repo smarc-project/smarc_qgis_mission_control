@@ -2,10 +2,11 @@ import json
 from pathlib import Path
 from uuid import UUID
 
-from qgis.core import QgsPointXY
+from qgis.core import QgsPointXY, QgsProject
 from qgis.utils import iface
 
-from qgis.PyQt.QtCore import QObject, pyqtSignal, pyqtSlot
+from qgis.PyQt import sip
+from qgis.PyQt.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
 
 from ..domain.missionplan import GroupKind, MissionPlan
 from ..domain.tasks import PendingWaypointTask
@@ -19,6 +20,9 @@ class MissionContext(QObject):
     missionLoaded = pyqtSignal(MissionDocument)
     firstMissionLoaded = pyqtSignal(MissionDocument)
     activeMissionChanged = pyqtSignal(MissionDocument)
+    # The waypoint layer is gone. The plan is closed, and edits that were not
+    # saved are not written.
+    missionClosed = pyqtSignal(MissionDocument)
 
     editModeChanged = pyqtSignal(bool)
     editingStarted = pyqtSignal()
@@ -40,6 +44,7 @@ class MissionContext(QObject):
         self._activeDocument = None
         self.mapManager = MissionMapManager(self)
         self.mapManager.initialWaypointPicked.connect(self.onInitialWaypointPicked)
+        QgsProject.instance().cleared.connect(self._closeEveryMission)
 
     def _unbindDocument(self, doc: MissionDocument):
         doc.editModeChanged.disconnect(self.editModeChanged)
@@ -80,6 +85,11 @@ class MissionContext(QObject):
         # TODO: check if already loaded
         doc = MissionDocument.fromFile(Path(path), self)
         self._missionDocuments[doc.plan.uuid] = doc
+        # willBeDeleted runs inside QGIS deleting the layer. Close on the next turn,
+        # once that deletion has finished.
+        doc.layerBridge.beforeWaypointLayerDeleted.connect(
+            lambda doc=doc: QTimer.singleShot(0, lambda: self._closeMission(doc))
+        )
 
         if len(self._missionDocuments) == 1:
             # First mission plan
@@ -114,9 +124,13 @@ class MissionContext(QObject):
 
         # Inform the layers of their changed activity status
         for otherUuid, otherDoc in self._missionDocuments.items():
+            # A project clear deletes every layer before each close runs. Skip one
+            # whose layer is already dead, or setOpacity hits it.
+            if sip.isdeleted(otherDoc.layerBridge.waypointLayer):
+                continue
             active = otherUuid == planUuid
             otherDoc.layerBridge.setActive(active)
-            otherDoc.layerBridge.tracks.setActive(otherUuid == planUuid)
+            otherDoc.layerBridge.tracks.setActive(active)
 
         self.activeMissionChanged.emit(doc)
 
@@ -160,7 +174,33 @@ class MissionContext(QObject):
     def prepareToFinishEditing(self) -> None:
         self.editingAboutToFinish.emit()
 
+    def _closeMission(self, doc: MissionDocument) -> None:
+        if doc.plan.uuid not in self._missionDocuments:
+            return
+        wasActive = self._activeDocument == doc.plan.uuid
+        if wasActive:
+            self._unbindDocument(doc)
+            self._activeDocument = None
+        del self._missionDocuments[doc.plan.uuid]
+        doc.layerBridge.cleanup()
+        if wasActive:
+            # On a project clear every remaining layer is already dead, and
+            # changeActiveMission would ask it whether it is still being edited.
+            for other in self._missionDocuments.values():
+                if not sip.isdeleted(other.layerBridge.waypointLayer):
+                    self.changeActiveMission(other.plan.uuid)
+                    break
+        self.missionClosed.emit(doc)
+
+    @pyqtSlot()
+    def _closeEveryMission(self) -> None:
+        # Project > New and Project > Open. Each layer's own close is also queued;
+        # this one runs first and the queued ones find the mission already gone.
+        for doc in list(self._missionDocuments.values()):
+            self._closeMission(doc)
+
     def cleanup(self) -> None:
+        QgsProject.instance().cleared.disconnect(self._closeEveryMission)
         for doc in self._missionDocuments.values():
             doc.layerBridge.cleanup()
 
