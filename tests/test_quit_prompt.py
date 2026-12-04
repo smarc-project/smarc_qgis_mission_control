@@ -127,7 +127,7 @@ def test_live_vehicles_leave_an_untouched_project_clean(
 
 
 def test_unloading_after_qgis_cleared_the_project_leaves_no_layer(qgis_app, monkeypatch):
-    # Project > Exit clears the project before plugins unload, which queues a rebuild.
+    # Project > Exit clears the project before plugins unload.
     manager, window, _ = _start(monkeypatch)
     QgsProject.instance().clear()
 
