@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 from qgis.core import QgsGeometry, QgsPointXY, QgsRenderContext, QgsWkbTypes
 
 from qgis.PyQt.QtCore import Qt
-from qgis.PyQt.QtWidgets import QAction
+from qgis.PyQt.QtWidgets import QAction, QCheckBox
 
 from src.domain.missionplan import GroupKind, MissionPlan
 from src.domain.tasks import (
@@ -17,6 +17,7 @@ from src.domain.tasks import (
 from src.domain.waypoints import GeoPoint
 from src.mission.MissionContext import MissionContext
 from src.mission.MissionDocument import MissionDocument
+from src.ui.widgets.TaskEditorWidget import TaskEditorWidget
 
 FENCE_UUID = "0b7f3c1e-2a6d-4f3b-9a51-7d2c8e4f6a10"
 
@@ -264,6 +265,31 @@ def test_each_area_feature_says_whether_it_is_a_no_go_zone(qgis_app, tmp_path: P
     doc.setTaskField(fence.uuid, stayInside, False)
     assert _no_go_flags(doc)["fence"] is True
     doc.layerBridge.waypointLayer.undoStack().undo()
+    assert _no_go_flags(doc)["fence"] is False
+
+
+def test_unticking_stay_inside_changes_the_area_before_the_plan_is_committed(
+        qgis_app, tmp_path: Path):
+    plan, fence = _fenced_plan([_corner(59.0, 18.0), _corner(59.0, 18.1),
+                                _corner(59.1, 18.1)])
+    path = tmp_path / "mission.json"
+    path.write_text(json.dumps(plan.toJson()))
+    context = MissionContext()
+    context.loadMissionFromFile(path)
+    context.changeActiveMission(plan.uuid)
+    doc = context.activeDocument()
+    editor = TaskEditorWidget(SmarcStartGeofenceTask, context)
+    editor.bind(doc, fence.uuid)
+    doc.startEditing()
+
+    [box] = editor.findChildren(QCheckBox)
+    assert box.isChecked()
+    box.click()
+
+    assert _no_go_flags(doc)["fence"] is True
+    assert doc.layerBridge.waypointLayer.isEditable()
+
+    box.click()
     assert _no_go_flags(doc)["fence"] is False
 
 
