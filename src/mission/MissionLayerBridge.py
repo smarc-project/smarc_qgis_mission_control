@@ -22,7 +22,6 @@ from qgis.core import (  #QgsTextBackgroundSettings,
     QgsVectorLayerSimpleLabeling,
 )
 
-from qgis.PyQt import sip
 from qgis.PyQt.QtCore import QObject, QVariant, pyqtSignal, pyqtSlot  #, QSizeF
 from qgis.PyQt.QtGui import QColor
 
@@ -31,6 +30,14 @@ from ..domain.missionplan import MissionPlan
 from ..domain.tasks import Task
 from ..domain.taskspatial import iterTaskWaypoints
 from ..domain.waypoints import Waypoint
+from .missionlayers import (
+    MISSION_GROUP_PROPERTY,
+    SHARED_GROUP_PROPERTY,
+    addMissionLayer,
+    findMissionGroup,
+    findSharedGroup,
+    missionLayerIds,
+)
 from .MissionTracks import MissionTracks
 
 __all__ = ["MissionLayerBridge"]
@@ -79,7 +86,7 @@ class MissionLayerBridge(QObject):
     _state: State
     _journal: list[JournalEntry]
 
-    _layerGroup: QgsLayerTreeGroup
+    _planUuid: UUID
     waypointLayer: QgsVectorLayer
     tracks: MissionTracks
 
@@ -90,34 +97,34 @@ class MissionLayerBridge(QObject):
         self._waypointUuidToFid = {}
         self._state = self.State.DEFAULT
         self._journal = []
+        self._planUuid = plan.uuid
 
-        self._setupLayerGroup(plan.uuid)
-        self._initializeLayers(plan.uuid)
+        layerGroup = self._setupLayerGroup(plan.uuid)
+        self._initializeLayers(plan.uuid, layerGroup)
         self._populateLayers(plan)
 
         self.waypointLayer.setMapTipTemplate(
             '<b>Tolerance:</b> [% "tolerance" %] m'
         )
 
-    def _setupLayerGroup(self, planUuid: UUID) -> None:
-        # Find or create the SMaRCMissions group at the top of the layer tree
+    def _setupLayerGroup(self, planUuid: UUID) -> QgsLayerTreeGroup:
         qgs = QgsProject.instance()
-        root = qgs.layerTreeRoot()
-        smarcgroup = root.findGroup(self.SMARC_GROUP_NAME)
-        if smarcgroup is None:
-            smarcgroup = root.insertGroup(0, self.SMARC_GROUP_NAME)
+        sharedGroup = findSharedGroup()
+        if sharedGroup is None:
+            sharedGroup = qgs.layerTreeRoot().insertGroup(0, self.SMARC_GROUP_NAME)
+            sharedGroup.setCustomProperty(SHARED_GROUP_PROPERTY, True)
 
         # Find or create group for this mission plan
-        name = f"{planUuid}"
-        layerGroup = root.findGroup(name)
+        layerGroup = findMissionGroup(planUuid)
         if layerGroup is None:
-            layerGroup = smarcgroup.insertGroup(0, name)
+            layerGroup = sharedGroup.insertGroup(0, f"{planUuid}")
+            layerGroup.setCustomProperty(MISSION_GROUP_PROPERTY, str(planUuid))
         else:
-            # Make sure it's clear of any leftover layers
-            print(layerGroup, layerGroup.findLayers())
-            qgs.removeMapLayers([node.layer() for node in layerGroup.findLayers()])
+            # Our layers from an opened project or an earlier load of this mission.
+            # The user's own layers in the group stay where they are.
+            qgs.removeMapLayers(missionLayerIds(layerGroup))
 
-        self._layerGroup = layerGroup
+        return layerGroup
 
     def _createActiveRenderer(self) -> QgsFeatureRenderer:
         # Configure symbol for layer
@@ -181,7 +188,7 @@ class MissionLayerBridge(QObject):
         self.waypointLayer.setRenderer(renderer.clone())
         self.waypointLayer.triggerRepaint()
 
-    def _initializeLayers(self, planUuid: UUID) -> None:
+    def _initializeLayers(self, planUuid: UUID, layerGroup: QgsLayerTreeGroup) -> None:
         """
         Important: The default layer CRS for waypoint layers is set to EPSG:4326.
 
@@ -246,9 +253,7 @@ class MissionLayerBridge(QObject):
         self._activeRenderer = self._createActiveRenderer()
         self._inactiveRenderer = self._createInactiveRenderer()
 
-        # Register the layer with QGIS and add it to the group
-        QgsProject().instance().addMapLayer(self.waypointLayer, False)
-        self._layerGroup.addLayer(self.waypointLayer)
+        addMissionLayer(layerGroup, self.waypointLayer)
 
         #TODO auto-select/highlight newly created layer
 
@@ -261,7 +266,7 @@ class MissionLayerBridge(QObject):
         self.waypointLayer.editCommandEnded.connect(self.onEditCommandEnded)
 
         # Setup the tracks layer
-        self.tracks = MissionTracks(self.parent(), self._layerGroup, self)
+        self.tracks = MissionTracks(self.parent(), layerGroup, self)
 
     def _populateLayers(self, plan: MissionPlan) -> None:
         for task in plan.leaves():
@@ -466,6 +471,10 @@ class MissionLayerBridge(QObject):
 
     def cleanup(self) -> None:
         qgs = QgsProject.instance()
+        # Found while our layers are still in it, which tells it from a copy the user pasted.
+        # None after Project > Exit, which closes the project and its groups before plugins
+        # unload, or after the user removed the group.
+        layerGroup = findMissionGroup(self._planUuid)
 
         try:
             layerId = self.waypointLayer.id()
@@ -483,13 +492,21 @@ class MissionLayerBridge(QObject):
         else:
             qgs.removeMapLayer(layerId)
 
-        if sip.isdeleted(self._layerGroup):
-            # Project > Exit closes the project, deleting our groups, before plugins unload.
-            return
-        smarcGroup = self._layerGroup.parent()
-        smarcGroup.removeChildNode(self._layerGroup)
-        # The last mission takes the shared group with it. A group left in the layer
-        # tree is removed during QGIS's own teardown, after its layer panel is gone,
-        # and that crashes QGIS on quit.
-        if smarcGroup.name() == self.SMARC_GROUP_NAME and not smarcGroup.children():
-            smarcGroup.parent().removeChildNode(smarcGroup)
+        sharedGroup = findSharedGroup()
+        if layerGroup is not None:
+            # What is left in our group is the user's. Removing the group would take those
+            # layers out of the project too, so they move out beside the shared group, or
+            # beside our own group if the user dragged it out of the shared group.
+            parent = layerGroup.parent()
+            besideNode = sharedGroup if parent is sharedGroup else layerGroup
+            besideParent = besideNode.parent()
+            index = besideParent.children().index(besideNode)
+            for node in layerGroup.children():
+                besideParent.insertChildNode(index, node.clone())
+                index += 1
+            parent.removeChildNode(layerGroup)
+        # The last mission takes the shared group with it, also when the user dragged its
+        # group out of it. A group left in the layer tree is removed during QGIS's own
+        # teardown, after its layer panel is gone, and that crashes QGIS on quit.
+        if sharedGroup is not None and not sharedGroup.children():
+            sharedGroup.parent().removeChildNode(sharedGroup)
