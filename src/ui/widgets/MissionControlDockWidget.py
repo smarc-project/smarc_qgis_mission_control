@@ -257,7 +257,7 @@ class MissionControlDockWidget(QgsDockWidget):
         if not plan.tasks:
             iface.messageBar().pushWarning(None, "The mission plan has no tasks; nothing was sent.")
             return True
-        empty = plan.empty_groups()
+        empty = plan.emptyGroups()
         if empty:
             names = ", ".join(f'"{group.description}"' for group in empty)
             iface.messageBar().pushWarning(None, f"Empty group {names} in the mission plan; nothing was sent.")
