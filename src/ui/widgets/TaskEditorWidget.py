@@ -1,4 +1,3 @@
-from enum import Enum
 from typing import Type
 from uuid import UUID
 
@@ -73,13 +72,7 @@ class TaskEditorWidget(AutomaticFormWidget):
 
         field = self.createEditorWidget(self, spec.type())
         self._formLayout.addRow(label, field)
-
-        if issubclass(spec.type(), Enum):
-            self._mapper.addMapping(field, column, b"currentText")
-            # field.editTextChanged.connect(self._mapper.submit) # connects on field change (not suitable for manual keyboard input)
-            field.lineEdit().editingFinished.connect(self._mapper.submit) # connects on fiel change (enter/focus out)
-        else:
-            self._mapper.addMapping(field, column)
+        self._mapEditor(field, column, spec.type())
 
     def bind(self, doc: MissionDocument, taskUuid: UUID):
         self._model.bind(doc, taskUuid)
