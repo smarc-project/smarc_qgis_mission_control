@@ -15,6 +15,10 @@ LOLO = "waraps/unit/subsurface/simulation/lolo1"
 class _Fleet(QObject):
     vehicleDiscovered = pyqtSignal(str)
     vehicleUpdated = pyqtSignal(str)
+    # The live view listens to these too; these vehicles never go silent.
+    vehicleExpired = pyqtSignal(str)
+    vehicleReturned = pyqtSignal(str)
+    vehicleHeartbeat = pyqtSignal(str)
 
     def __init__(self):
         super().__init__()
@@ -22,6 +26,9 @@ class _Fleet(QObject):
 
     def vehicleState(self, topic):
         return self._states.get(topic)
+
+    def isActive(self, topic: str) -> bool:
+        return True
 
     def move(self, topic, lon, lat):
         if topic not in self._states:
