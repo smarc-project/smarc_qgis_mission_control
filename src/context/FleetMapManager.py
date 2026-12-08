@@ -61,9 +61,6 @@ DEFAULT_TRACK_LENGTH = 1000
 # enough that a few vehicles side by side do not cover the map zoomed in.
 VEHICLE_MARKER_MIN_SIZE_MM = 4.0
 VEHICLE_MARKER_MAX_SIZE_MM = 10.0
-# Track points stay smaller than the vehicle, so a long track does not bury it.
-TRACK_POINT_MIN_SIZE_MM = 1.5
-TRACK_POINT_MAX_SIZE_MM = 4.0
 
 
 def _screenSizeLimits(minSizeMM: float, maxSizeMM: float) -> QgsMapUnitScale:
