@@ -9,6 +9,12 @@ from .SchemaBasedModel import SchemaBasedModel
 
 __all__ = ["WaypointListModel"]
 
+# The fields that are the waypoint's position on the map.
+COORDINATE_FIELDS = ('latitude', 'longitude')
+# A tenth of a millionth of a degree is about 1 cm, finer than any fix a vehicle gets.
+# All the float's digits would push the other columns out of a table as wide as the dock.
+COORDINATE_DECIMALS = 7
+
 class WaypointListModel(SchemaBasedModel):
     _doc: MissionDocument | None
     _task: Task | None
@@ -69,6 +75,15 @@ class WaypointListModel(SchemaBasedModel):
         self._isList = False
         self.setItems([])
 
+    def data(self, index: QModelIndex, role: int = Qt.DisplayRole) -> str | None:
+        # Only what is shown is rounded. An editor gets every digit, so opening one
+        # and closing it again doesn't move the waypoint.
+        if role == Qt.DisplayRole and index.isValid():
+            field = self.schema().fields[index.column()]
+            if field.name in COORDINATE_FIELDS:
+                return f"{field.value(self.item(index.row())):.{COORDINATE_DECIMALS}f}"
+        return super().data(index, role)
+
     def flags(self, index: QModelIndex) -> Qt.ItemFlags:
         flags = super().flags(index)
         if self.isEditable():
@@ -95,7 +110,7 @@ class WaypointListModel(SchemaBasedModel):
             # No change! Nothing to do.
             return False
 
-        if field.name in ('latitude', 'longitude'):
+        if field.name in COORDINATE_FIELDS:
             if field.name == 'latitude':
                 latitude = float(value)
                 longitude = wp.longitude
