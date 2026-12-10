@@ -167,7 +167,7 @@ def test_a_task_without_a_description_is_named_a_task(panel):
     _answerBusyDialog("Cancel", seen)
     panel.widget.ui.uploadMissionPlanButton.click()
 
-    assert "its move-to server is running a task." in seen[0]
+    assert "move-to server on sam1 is busy (a task)" in seen[0]
 
 
 def test_override_confirms_aborts_then_starts_when_the_server_is_free(panel):
