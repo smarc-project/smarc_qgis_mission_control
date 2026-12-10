@@ -21,7 +21,7 @@ from src.domain.tasks import MovePathTask
 from src.domain.waypoints import GeoPoint
 from src.mission.MissionContext import MissionContext
 from src.mission.MissionDocument import MissionDocument
-from src.mission.missionlayers import findMissionGroup
+from src.mission.MissionLayers import findMissionGroup
 
 
 def _missionFile(tmp_path: Path) -> Path:
