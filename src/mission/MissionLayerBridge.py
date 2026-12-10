@@ -30,7 +30,7 @@ from ..domain.missionplan import MissionPlan
 from ..domain.tasks import Task
 from ..domain.taskspatial import iterTaskWaypoints
 from ..domain.waypoints import Waypoint
-from .missionlayers import (
+from .MissionLayers import (
     MISSION_GROUP_PROPERTY,
     SHARED_GROUP_PROPERTY,
     addMissionLayer,
