@@ -141,6 +141,18 @@ class MissionPlanWidget(QWidget):
         # Nothing is editable until a mission is opened for editing.
         self.onEditModeChanged(False)
 
+    def clearMission(self) -> None:
+        # The mission's layer is gone, so the tree and the fields go blank.
+        self.taskListModel.unbind()
+        self._model.unbind()
+        for editor in self.taskEditors.values():
+            editor.unbind()
+        self.ui.taskEditorStack.hide()
+        # The mapper keeps the last plan's text in the fields after the model is empty.
+        self.ui.missionPlanDescription.clear()
+        self.ui.missionPlanTimeout.clear()
+        self.onEditModeChanged(False)
+
     @pyqtSlot(MissionDocument)
     def onActiveMissionChanged(self, doc: MissionDocument) -> None:
         self.onEditModeChanged(doc.layerBridge.waypointLayer.isEditable())

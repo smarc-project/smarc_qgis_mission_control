@@ -73,27 +73,40 @@ class MissionLayerBridge(QObject):
     waypointMoved = pyqtSignal(UUID, QgsPointXY)
     waypointAdded = pyqtSignal(UUID, UUID, QgsPointXY)
     waypointDeleted = pyqtSignal(UUID)
+    # QGIS is about to delete the waypoint layer, with its edit mode and undo steps.
+    # The mission closes. The layers are not drawn again into the new project.
+    beforeWaypointLayerDeleted = pyqtSignal()
 
     _fidToWaypointUuid: dict[int, UUID]
     _waypointUuidToFid: dict[UUID, int]
     _state: State
     _journal: list[JournalEntry]
 
+    _plan: MissionPlan
     _layerGroup: QgsLayerTreeGroup
-    waypointLayer: QgsVectorLayer
+    _waypointLayer: QgsVectorLayer
     tracks: MissionTracks
 
     def __init__(self, plan: MissionPlan, parent: QObject | None = None) -> None:
         super().__init__(parent)
 
+        self._plan = plan
+        self._buildLayers()
+
+    @property
+    def waypointLayer(self) -> QgsVectorLayer:
+        """The mission's waypoint layer. Gone once QGIS deletes it."""
+        return self._waypointLayer
+
+    def _buildLayers(self) -> None:
         self._fidToWaypointUuid = {}
         self._waypointUuidToFid = {}
         self._state = self.State.DEFAULT
         self._journal = []
 
-        self._setupLayerGroup(plan.uuid)
-        self._initializeLayers(plan.uuid)
-        self._populateLayers(plan)
+        self._setupLayerGroup(self._plan.uuid)
+        self._initializeLayers(self._plan.uuid)
+        self._populateLayers(self._plan)
 
         self.waypointLayer.setMapTipTemplate(
             '<b>Tolerance:</b> [% "tolerance" %] m'
@@ -191,7 +204,7 @@ class MissionLayerBridge(QObject):
         # TODO: Split this into a separate class like MissionTracks
 
         # Setup waypoint layer
-        self.waypointLayer = QgsVectorLayer(
+        self._waypointLayer = QgsVectorLayer(
             'point?crs=epsg:4326', # IMPORTANT: layer crs set to espg:4326
             f'Waypoints',
             'memory'
@@ -253,6 +266,7 @@ class MissionLayerBridge(QObject):
         #TODO auto-select/highlight newly created layer
 
         # Register layer callbacks
+        self.waypointLayer.willBeDeleted.connect(self.beforeWaypointLayerDeleted)
         self.waypointLayer.featureAdded.connect(self.onFeatureAdded)
         self.waypointLayer.featureDeleted.connect(self.onFeatureDeleted)
         self.waypointLayer.geometryChanged.connect(self.onGeometryChanged)
@@ -467,21 +481,14 @@ class MissionLayerBridge(QObject):
     def cleanup(self) -> None:
         qgs = QgsProject.instance()
 
-        try:
-            layerId = self.waypointLayer.id()
-        except RuntimeError:
-            # Layer may have been removed externally, e.g. during QGIS shutdown
-            pass
-        else:
-            qgs.removeMapLayer(layerId)
+        if not sip.isdeleted(self._waypointLayer):
+            # Unloading is not the user losing the layer: no edit-mode change.
+            self._waypointLayer.willBeDeleted.disconnect(self.beforeWaypointLayerDeleted)
+            qgs.removeMapLayer(self._waypointLayer.id())
 
-        try:
-            layerId = self.tracks._layer.id()
-        except RuntimeError:
-            # Layer may have been removed externally, e.g. during QGIS shutdown
-            pass
-        else:
-            qgs.removeMapLayer(layerId)
+        # Deleted already by QGIS shutdown or Project > New or Open
+        if not sip.isdeleted(self.tracks._layer):
+            qgs.removeMapLayer(self.tracks._layer.id())
 
         if sip.isdeleted(self._layerGroup):
             # Project > Exit closes the project, deleting our groups, before plugins unload.
