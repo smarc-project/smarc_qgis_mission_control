@@ -31,7 +31,7 @@ from qgis.PyQt.QtGui import QColor
 from ..domain.missionplan import MissionPlan
 from ..domain.taskspatial import iterTaskWaypoints
 from ..domain.waypoints import Waypoint
-from .missionlayers import addMissionLayer
+from .MissionLayers import addMissionLayer
 
 if TYPE_CHECKING:
     # Prevent circular dependencies
