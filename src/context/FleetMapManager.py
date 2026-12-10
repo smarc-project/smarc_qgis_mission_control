@@ -2,44 +2,55 @@ from collections import deque
 from dataclasses import dataclass, field
 
 from qgis.core import (
-    QgsCategorizedSymbolRenderer,
     QgsFeature,
     QgsField,
     QgsGeometry,
+    QgsLayerTreeGroup,
+    QgsLineSymbol,
     QgsMapUnitScale,
     QgsMarkerSymbol,
     QgsPointXY,
     QgsProject,
     QgsProperty,
-    QgsRendererCategory,
-    QgsSimpleMarkerSymbolLayer,
+    QgsSingleSymbolRenderer,
     QgsSvgMarkerSymbolLayer,
     QgsSymbol,
     QgsSymbolLayer,
     QgsUnitTypes,
     QgsVectorLayer,
 )
-from qgis.gui import QgsRubberBand
 from qgis.utils import iface
 
+from qgis.PyQt import sip
 from qgis.PyQt.QtCore import QObject, QVariant, pyqtSignal, pyqtSlot
 from qgis.PyQt.QtGui import QColor
 
-from .FleetState import FleetState
+from .FleetState import FleetState, VehicleState
+
+# The mother group. A legend category of one layer cannot hold child layers,
+# so the vehicle, its marker, its track and its map objects are groups and layers.
+MOTHER_PROPERTY = 'smarc_qgis_mission_control/vehicleLayer'
+# Value is the vehicle's topic, so a renamed or dragged group is still found.
+VEHICLE_PROPERTY = 'smarc_qgis_mission_control/vehicle'
+# Marks a position or track layer this class made. The value is the layer's own id,
+# so a Duplicate Layer copy (new id, copied property) is the user's.
+FLEET_LAYER_PROPERTY = 'smarc_qgis_mission_control/fleetLayer'
+
+POSITION_LAYER_NAME = 'Position marker'
+TRACK_LAYER_NAME = 'Track'
 
 
 @dataclass
 class VehicleMapObject:
     vehicleTopic: str
-    trackRubberBand: QgsRubberBand
+    positionLayer: QgsVectorLayer
+    trackLayer: QgsVectorLayer
+    # Positions kept for the track line, oldest first. The last one is the marker.
+    points: deque[QgsPointXY] = field(default_factory=deque)
     lastLongitude: float | None = None
     lastLatitude: float | None = None
-    # Feature ids of the track, oldest first. The rubber band has one point per id.
-    fids: deque[int] = field(default_factory=deque)
-
-    @property
-    def lastFid(self) -> int | None:
-        return self.fids[-1] if self.fids else None
+    positionFid: int | None = None
+    trackFid: int | None = None
 
 
 # Positions kept per vehicle; at one position a second that is about a quarter of an hour.
@@ -50,9 +61,6 @@ DEFAULT_TRACK_LENGTH = 1000
 # enough that a few vehicles side by side do not cover the map zoomed in.
 VEHICLE_MARKER_MIN_SIZE_MM = 4.0
 VEHICLE_MARKER_MAX_SIZE_MM = 10.0
-# Track points stay smaller than the vehicle, so a long track does not bury it.
-TRACK_POINT_MIN_SIZE_MM = 1.5
-TRACK_POINT_MAX_SIZE_MM = 4.0
 
 
 def _screenSizeLimits(minSizeMM: float, maxSizeMM: float) -> QgsMapUnitScale:
@@ -70,13 +78,16 @@ class FleetMapManager(QObject):
     vehicleExpired = pyqtSignal(str)
     vehicleUpdated = pyqtSignal(str)
 
-    _waypointLayer: QgsVectorLayer | None = None
+    # The layer tree group the vehicles live in. Other code finds it by this name
+    # and by MOTHER_PROPERTY.
+    LAYER_NAME = 'SMaRCVehicleLayer'
 
     def __init__(self, fleetState: FleetState, parent: QObject | None):
         super().__init__(parent)
 
         self._vehicles: dict[str, VehicleMapObject] = {}
         self._trackLength = DEFAULT_TRACK_LENGTH
+        self._ready = False
         # If a layer is created at this point, it will mark QgsProject as dirty. This
         # will cause a popup to appear asking the user whether they want to save or
         # discard their project changes -- even if no project is loaded!
@@ -86,76 +97,136 @@ class FleetMapManager(QObject):
         # away. This happens when the plugin is reloaded.
         if iface.mainWindow().isVisible():
             # Plugin reloaded
-            self._setupWaypointLayer()
+            self._setupVehicleLayer()
         else:
             # Fresh startup
-            iface.initializationCompleted.connect(self._setupWaypointLayer)
+            iface.initializationCompleted.connect(self._setupVehicleLayer)
 
         self._fleetState = fleetState
         self._fleetState.vehicleDiscovered.connect(self.onVehicleDiscovered)
         self._fleetState.vehicleUpdated.connect(self.onVehicleUpdated)
+        QgsProject.instance().readProject.connect(self._onProjectRead)
 
-    @pyqtSlot()
-    def _setupWaypointLayer(self):
+    @staticmethod
+    def agentName(topic: str) -> str:
+        """The vehicle's name, the last segment of its topic (`sam1`)."""
+        return topic.rpartition('/')[2]
+
+    @staticmethod
+    def vehicleGroupName(topic: str) -> str:
+        """`lolo1 (real)` from `.../real/lolo1`, the same words as the live view."""
+        agent = FleetMapManager.agentName(topic)
+        mode = topic.rpartition('/')[0].rpartition('/')[2]
+        return f'{agent} ({mode})' if mode else agent
+
+    @classmethod
+    def findMother(cls) -> QgsLayerTreeGroup | None:
+        root = QgsProject.instance().layerTreeRoot()
+        for group in root.findGroups(recursive=True):
+            if group.customProperty(MOTHER_PROPERTY, False):
+                return group
+        return None
+
+    @classmethod
+    def ensureMother(cls) -> QgsLayerTreeGroup:
+        found = cls.findMother()
+        if found is not None:
+            return found
         qgs = QgsProject.instance()
-        # Our live layer is not the user's work: adding it must not make QGIS
-        # ask to save an otherwise untouched project on quit.
         wasDirty = qgs.isDirty()
-        # Remove any stale layers
-        matching = qgs.mapLayersByName('SMaRCVehiclePositionLayer')
-        qgs.removeMapLayers([l.id() for l in matching])
+        group = qgs.layerTreeRoot().insertGroup(0, cls.LAYER_NAME)
+        group.setCustomProperty(MOTHER_PROPERTY, True)
+        qgs.setDirty(wasDirty)
+        return group
 
-        # Setup our layer
-        self._waypointLayer = QgsVectorLayer(
-            'point?crs=epsg:4326',
-            'SMaRCVehiclePositionLayer',
-            'memory'
-        )
-        self._waypointLayer.dataProvider().addAttributes([
-            QgsField('vehicle-name', QVariant.String),
-            QgsField('heading', QVariant.Double),
-            QgsField('course', QVariant.Double),
-            QgsField('depth', QVariant.Double),
-            QgsField('altitude', QVariant.Double),
-            QgsField('speed', QVariant.Double),
-            QgsField('roll', QVariant.Double),
-            QgsField('pitch', QVariant.Double),
-            QgsField('is-current', QVariant.Bool),
+    @classmethod
+    def groupForAgent(cls, agent: str) -> QgsLayerTreeGroup | None:
+        """The one vehicle group for that agent, or None when there isn't exactly one.
+
+        A map object only names the agent. A real vehicle and a simulated one with the
+        same name are two groups, and the object cannot belong to both.
+        """
+        matches = []
+        root = QgsProject.instance().layerTreeRoot()
+        for group in root.findGroups(recursive=True):
+            topic = group.customProperty(VEHICLE_PROPERTY, None)
+            if isinstance(topic, str) and FleetMapManager.agentName(topic) == agent:
+                matches.append(group)
+        if len(matches) == 1:
+            return matches[0]
+        return None
+
+    def _dropMother(self, mother: QgsLayerTreeGroup) -> None:
+        """Remove the mother. Vehicle groups go with it. Anything else moves out."""
+        parent = mother.parent()
+        if parent is None or sip.isdeleted(parent):
+            return
+        index = parent.children().index(mother)
+        for node in list(mother.children()):
+            if isinstance(node.customProperty(VEHICLE_PROPERTY, None), str):
+                for child in list(node.children()):
+                    parent.insertChildNode(index, child.clone())
+                    index += 1
+                continue
+            parent.insertChildNode(index, node.clone())
+            index += 1
+        parent.removeChildNode(mother)
+
+    def _stripSavedFleet(self) -> None:
+        """Drop fleet layers and vehicle groups a saved project brought back.
+
+        A memory layer comes back empty, and a second discover would add another
+        group with the same mark. User layers are hoisted out. `_vehicles` stays.
+        """
+        qgs = QgsProject.instance()
+        wasDirty = qgs.isDirty()
+        qgs.removeMapLayers([
+            layer.id()
+            for layer in list(qgs.mapLayers().values())
+            if layer.customProperty(FLEET_LAYER_PROPERTY) == layer.id()
         ])
-        self._waypointLayer.updateFields()
-        # Live positions are meant to be thrown away; skip QGIS's
-        # "temporary scratch layers will be lost" warning for this layer.
-        self._waypointLayer.setCustomProperty('skipMemoryLayersCheck', 1)
-
-        self._waypointLayer.setMapTipTemplate(
-            '<b>Vehicle:</b> [% array_last(string_to_array("vehicle-name", \'/\')) %]<br>' \
-            '<b>Heading:</b> [% round("heading", 2) %]°<br>' \
-            '<b>Course:</b> [% round("course", 2) %]°<br>' \
-            '<b>Depth:</b> [% round("depth", 2) %] m<br>' \
-            '<b>Altitude:</b> [% round("altitude", 2) %] m<br>' \
-            '<b>Speed:</b> [% round("speed", 2) %] m/s<br>' \
-            '<b>Roll:</b> [% round("roll", 2) %]°<br>' \
-            '<b>Pitch:</b> [% round("pitch", 2) %]°'
-        )
-
-        # Customized renderer which will colorize points for each vehicle
-        self._waypointLayer.setRenderer(QgsCategorizedSymbolRenderer("vehicle-name"))
-
-        # Register layer with project
-        qgs.addMapLayer(self._waypointLayer, False)
-
-        # Make the layer non-removable (by users)
-        flags = self._waypointLayer.flags()
-        flags &= ~self._waypointLayer.LayerFlag.Removable
-        self._waypointLayer.setFlags(flags)
-
-        # Insert the layer at top of layer tree
-        QgsProject.instance().layerTreeRoot().insertLayer(0, self._waypointLayer)
+        mother = self.findMother()
+        if mother is not None and not sip.isdeleted(mother):
+            self._dropMother(mother)
         qgs.setDirty(wasDirty)
 
-        #TODO auto-select/highlight newly created layer
+    def _rebuildLiveGroups(self) -> None:
+        """The groups were just removed. Make them again for vehicles already known."""
+        for topic, vehicle in list(self._vehicles.items()):
+            state = self._fleetState.vehicleState(topic)
+            color = state.mapColor if state is not None else QColor(127, 127, 127)
+            fresh = self._addVehicleLayers(topic, color)
+            fresh.points = vehicle.points
+            fresh.lastLatitude = vehicle.lastLatitude
+            fresh.lastLongitude = vehicle.lastLongitude
+            self._vehicles[topic] = fresh
+            if not fresh.points:
+                continue
+            if state is not None:
+                self._drawPosition(fresh, state)
+            self._drawTrack(fresh)
 
-    def _createVehicleSymbol(self, vehicleTopic: str, color: QColor) -> QgsMarkerSymbol:
+    def _onProjectRead(self, _document=None) -> None:
+        if not self._ready:
+            return
+        self._stripSavedFleet()
+        self.ensureMother()
+        self._rebuildLiveGroups()
+
+    @pyqtSlot()
+    def _setupVehicleLayer(self) -> None:
+        self._stripSavedFleet()
+        self.ensureMother()
+        self._ready = True
+        self._rebuildLiveGroups()
+
+    def _makeLayer(self, uri: str, name: str) -> QgsVectorLayer:
+        layer = QgsVectorLayer(uri, name, 'memory')
+        layer.setCustomProperty('skipMemoryLayersCheck', 1)
+        layer.setCustomProperty(FLEET_LAYER_PROPERTY, layer.id())
+        return layer
+
+    def _positionSymbol(self, vehicleTopic: str, color: QColor) -> QgsMarkerSymbol:
         # Pick icon by vehicle type encoded in the topic
         if '/subsurface/' in vehicleTopic:
             svg = ':/custom_icons/auv_marker.svg'
@@ -164,170 +235,219 @@ class FleetMapManager(QObject):
             svg = ':/custom_icons/usv_marker.svg'
             size = 8
         elif '/air/' in vehicleTopic:
-            svg = ':/custom_icons/uav_marker.svg' # can be improved!
+            svg = ':/custom_icons/uav_marker.svg'
             size = 10
-        elif '/command/' in vehicleTopic:
-            svg = ':/custom_icons/vehicle_marker.svg'
-            size = 6
         else:
             svg = ':/custom_icons/vehicle_marker.svg'
             size = 6
 
         symbol = QgsMarkerSymbol()
-        symbol.deleteSymbolLayer(0)  # remove default circle
-
-        # --- Full custom SVG icon: only drawn for the vehicle's latest position ---
-        svg_layer = QgsSvgMarkerSymbolLayer(svg)
-        svg_layer.setSize(size)
-        svg_layer.setSizeUnit(QgsUnitTypes.RenderMetersInMapUnits) # alt. QgsUnitTypes.RenderMillimeters
-        svg_layer.setSizeMapUnitScale(_screenSizeLimits(
+        symbol.deleteSymbolLayer(0)
+        svgLayer = QgsSvgMarkerSymbolLayer(svg)
+        svgLayer.setSize(size)
+        svgLayer.setSizeUnit(QgsUnitTypes.RenderMetersInMapUnits)
+        # #161: the marker stays between a minimum and maximum size on screen.
+        svgLayer.setSizeMapUnitScale(_screenSizeLimits(
             VEHICLE_MARKER_MIN_SIZE_MM,
             VEHICLE_MARKER_MAX_SIZE_MM,
         ))
-        svg_layer.setFillColor(color)
-        svg_layer.setStrokeColor(color.darker(150))
-        svg_layer.setStrokeWidth(0.2)
-
-        svg_layer.setDataDefinedProperty(
-            QgsSymbolLayer.PropertyLayerEnabled, QgsProperty.fromExpression('"is-current"')
-        )
-
-        svg_layer.setDataDefinedProperty(
+        svgLayer.setFillColor(color)
+        svgLayer.setStrokeColor(color.darker(150))
+        svgLayer.setStrokeWidth(0.2)
+        svgLayer.setDataDefinedProperty(
             QgsSymbolLayer.PropertyAngle,
-            QgsProperty.fromField('heading')
+            QgsProperty.fromField('heading'),
         )
-
-        # --- Simple arrow: drawn for every older trail point ---
-        trail_layer = QgsSimpleMarkerSymbolLayer(QgsSimpleMarkerSymbolLayer.Shape.Arrow)
-        # or: trail_layer = QgsSimpleMarkerSymbolLayer(QgsSimpleMarkerSymbolLayer.Shape.Circle)
-        trail_layer.setSize(6)
-        trail_layer.setSizeUnit(QgsUnitTypes.RenderMetersInMapUnits)
-        trail_layer.setSizeMapUnitScale(_screenSizeLimits(
-            TRACK_POINT_MIN_SIZE_MM,
-            TRACK_POINT_MAX_SIZE_MM,
-        ))
-        trail_layer.setColor(color)
-        trail_layer.setStrokeColor(color.darker(150))
-        trail_layer.setDataDefinedProperty(
-            QgsSymbolLayer.PropertyAngle, QgsProperty.fromField('heading') # omit this property for circle shape
-        )
-        trail_layer.setDataDefinedProperty(
-            QgsSymbolLayer.PropertyLayerEnabled, QgsProperty.fromExpression('NOT "is-current"')
-        )
-
-        # Only matters for a data-defined size; the screen limits above set the zoom behaviour.
         symbol.setScaleMethod(QgsSymbol.ScaleArea)
-
-        symbol.appendSymbolLayer(svg_layer)
-        symbol.appendSymbolLayer(trail_layer)
-
+        symbol.appendSymbolLayer(svgLayer)
         return symbol
 
-    @pyqtSlot(str)
-    def onVehicleDiscovered(self, vehicleTopic: str):
-        if vehicleTopic not in self._vehicles:
-            rb = QgsRubberBand(iface.mapCanvas())
-            rb.setColor(QColor(0x7F, 0x7F, 0x7F, 200))
-
-            state = self._fleetState.vehicleState(vehicleTopic)
-            assert(state)
-            
-            symbol = self._createVehicleSymbol(vehicleTopic, state.mapColor)
-
-            category = QgsRendererCategory(vehicleTopic, symbol, vehicleTopic, True) # default render state off/false
-            
-            # do not explode if the layer doesnt exist...
-            if self._waypointLayer is None:
-                print("Error: Waypoint layer not initialized")
-                return
-            
-            renderer = self._waypointLayer.renderer()
-            if renderer is None:
-                print("Error: Waypoint layer has no renderer")
-                return 
-            
-            self._waypointLayer.renderer().addCategory(category)
-
-            vehicle = VehicleMapObject(
-                vehicleTopic=vehicleTopic,
-                trackRubberBand=rb,
-            )
-            self._vehicles[vehicleTopic] = vehicle
-
-    @pyqtSlot(str)
-    def onVehicleUpdated(self, vehicleTopic: str):
-        state = self._fleetState.vehicleState(vehicleTopic)
-        if state is None:
-            # TODO: invalid mapping
-            return
-
-        if vehicleTopic not in self._vehicles: 
-            # update probably ran before discovery, ignore...
-            return
-
-        vehicle = self._vehicles[vehicleTopic]
-        if state.latitude == vehicle.lastLatitude and \
-            state.longitude == vehicle.lastLongitude:
-            # Position has not changed, no need for a new waypoint
-            # TODO: ignore extremely small (sub-cm) changes?
-            return
-
-        assert(state.latitude)
-        assert(state.longitude)
-        if self._waypointLayer is None:
-            print("Error: Waypoint layer not initialized at vehicle update!")
-            return
-
-        vehicle.lastLatitude = state.latitude
-        vehicle.lastLongitude = state.longitude
-
-        point = QgsPointXY(state.longitude, state.latitude)
-        feat = QgsFeature(self._waypointLayer.fields())
-        feat.setGeometry(QgsGeometry.fromPointXY(point))
-        feat['vehicle-name'] = vehicleTopic
-        feat['heading'] = state.heading
-        feat['course'] = state.course
-        feat['depth'] = state.depth
-        feat['altitude'] = state.altitude
-        feat['speed'] = state.speed
-        feat['roll'] = state.roll
-        feat['pitch'] = state.pitch
-        feat['is-current'] = True
-
-        if vehicle.lastFid is not None:
-            fieldIdx = self._waypointLayer.fields().indexFromName('is-current')
-            self._waypointLayer.dataProvider().changeAttributeValues({
-                vehicle.lastFid: {fieldIdx: False}
+    def _trackSymbol(self) -> QgsLineSymbol:
+        # The same grey the track line used when it was a canvas rubber band.
+        return QgsLineSymbol.createSimple({
+            'line_color': '127,127,127,200',
+            'line_width': '0.8',
         })
 
-        self._waypointLayer.dataProvider().addFeature(feat)
-        vehicle.trackRubberBand.addPoint(point)
-        # addPoint shows the band again; an unchecked vehicle's track stays hidden.
-        vehicle.trackRubberBand.setVisible(self._isShownOnMap(vehicleTopic))
-        vehicle.fids.append(feat.id())
-        self._trimTrack(vehicle)
-        self._waypointLayer.triggerRepaint()
+    def _addVehicleLayers(self, topic: str, color: QColor) -> VehicleMapObject:
+        qgs = QgsProject.instance()
+        wasDirty = qgs.isDirty()
+        mother = self.ensureMother()
+        # Above any map-object group already in the mother, so the marker draws on top.
+        group = mother.insertGroup(0, self.vehicleGroupName(topic))
+        group.setCustomProperty(VEHICLE_PROPERTY, topic)
+        group.setExpanded(True)
+
+        position = self._makeLayer('point?crs=epsg:4326', POSITION_LAYER_NAME)
+        position.dataProvider().addAttributes([
+            QgsField('vehicle-name', QVariant.String),
+            QgsField('heading', QVariant.Double),
+            QgsField('course', QVariant.Double),
+            QgsField('depth', QVariant.Double),
+            QgsField('altitude', QVariant.Double),
+            QgsField('speed', QVariant.Double),
+            QgsField('roll', QVariant.Double),
+            QgsField('pitch', QVariant.Double),
+        ])
+        position.updateFields()
+        position.setMapTipTemplate(
+            '<b>Vehicle:</b> [% array_last(string_to_array("vehicle-name", \'/\')) %]<br>'
+            '<b>Heading:</b> [% round("heading", 2) %]°<br>'
+            '<b>Course:</b> [% round("course", 2) %]°<br>'
+            '<b>Depth:</b> [% round("depth", 2) %] m<br>'
+            '<b>Altitude:</b> [% round("altitude", 2) %] m<br>'
+            '<b>Speed:</b> [% round("speed", 2) %] m/s<br>'
+            '<b>Roll:</b> [% round("roll", 2) %]°<br>'
+            '<b>Pitch:</b> [% round("pitch", 2) %]°'
+        )
+        position.setRenderer(QgsSingleSymbolRenderer(self._positionSymbol(topic, color)))
+        flags = position.flags()
+        flags &= ~position.LayerFlag.Removable
+        position.setFlags(flags)
+
+        track = self._makeLayer('linestring?crs=epsg:4326', TRACK_LAYER_NAME)
+        track.setRenderer(QgsSingleSymbolRenderer(self._trackSymbol()))
+        # Deleting the track must not stop the marker. Both layers stay with the group.
+        trackFlags = track.flags()
+        trackFlags &= ~track.LayerFlag.Removable
+        track.setFlags(trackFlags)
+
+        # Position first, so it draws above the track. Map objects are added later, below both.
+        qgs.addMapLayer(position, False)
+        qgs.addMapLayer(track, False)
+        group.addLayer(position)
+        group.addLayer(track)
+        qgs.setDirty(wasDirty)
+        return VehicleMapObject(topic, position, track)
+
+    def _vehicleGroup(self, topic: str) -> QgsLayerTreeGroup | None:
+        root = QgsProject.instance().layerTreeRoot()
+        for group in root.findGroups(recursive=True):
+            if group.customProperty(VEHICLE_PROPERTY, None) == topic:
+                return group
+        return None
+
+    @pyqtSlot(str)
+    def onVehicleDiscovered(self, vehicleTopic: str) -> None:
+        if vehicleTopic in self._vehicles or not self._ready:
+            return
+        state = self._fleetState.vehicleState(vehicleTopic)
+        assert state
+        self._vehicles[vehicleTopic] = self._addVehicleLayers(vehicleTopic, state.mapColor)
+        self.vehicleDiscovered.emit(vehicleTopic)
+
+    @pyqtSlot(str)
+    def onVehicleUpdated(self, vehicleTopic: str) -> None:
+        state = self._fleetState.vehicleState(vehicleTopic)
+        if state is None or vehicleTopic not in self._vehicles:
+            return
+        vehicle = self._vehicles[vehicleTopic]
+        # Project > New deletes the layers and does not discover the vehicle again.
+        if sip.isdeleted(vehicle.positionLayer) or sip.isdeleted(vehicle.trackLayer):
+            vehicle = self._replaceVehicle(vehicleTopic)
+        if state.latitude is None or state.longitude is None:
+            return
+        # A vehicle that has not moved still sends a position, with a new heading.
+        moved = (
+            state.latitude != vehicle.lastLatitude
+            or state.longitude != vehicle.lastLongitude
+        )
+        if moved:
+            vehicle.lastLatitude = state.latitude
+            vehicle.lastLongitude = state.longitude
+            vehicle.points.append(QgsPointXY(state.longitude, state.latitude))
+            self._trimTrack(vehicle)
+            self._drawTrack(vehicle)
+        if vehicle.points:
+            self._drawPosition(vehicle, state)
+
+    def _replaceVehicle(self, topic: str) -> VehicleMapObject:
+        old = self._vehicles[topic]
+        group = self._vehicleGroup(topic)
+        if group is not None and not sip.isdeleted(group):
+            parent = group.parent()
+            if parent is not None:
+                parent.removeChildNode(group)
+        state = self._fleetState.vehicleState(topic)
+        color = state.mapColor if state is not None else QColor(127, 127, 127)
+        fresh = self._addVehicleLayers(topic, color)
+        fresh.points = old.points
+        fresh.lastLatitude = old.lastLatitude
+        fresh.lastLongitude = old.lastLongitude
+        self._vehicles[topic] = fresh
+        # The caller appends a point only when the coordinate changed, so the
+        # line has to be drawn from the points already kept.
+        if fresh.points:
+            self._drawTrack(fresh)
+        return fresh
+
+    def _drawPosition(self, vehicle: VehicleMapObject, state: VehicleState) -> None:
+        layer = vehicle.positionLayer
+        geometry = QgsGeometry.fromPointXY(vehicle.points[-1])
+        if vehicle.positionFid is None:
+            feature = QgsFeature(layer.fields())
+            feature.setGeometry(geometry)
+            feature['vehicle-name'] = vehicle.vehicleTopic
+            feature['heading'] = state.heading
+            feature['course'] = state.course
+            feature['depth'] = state.depth
+            feature['altitude'] = state.altitude
+            feature['speed'] = state.speed
+            feature['roll'] = state.roll
+            feature['pitch'] = state.pitch
+            _, [added] = layer.dataProvider().addFeatures([feature])
+            vehicle.positionFid = added.id()
+        else:
+            layer.dataProvider().changeGeometryValues({vehicle.positionFid: geometry})
+            fields = layer.fields()
+            layer.dataProvider().changeAttributeValues({
+                vehicle.positionFid: {
+                    fields.indexFromName('heading'): state.heading,
+                    fields.indexFromName('course'): state.course,
+                    fields.indexFromName('depth'): state.depth,
+                    fields.indexFromName('altitude'): state.altitude,
+                    fields.indexFromName('speed'): state.speed,
+                    fields.indexFromName('roll'): state.roll,
+                    fields.indexFromName('pitch'): state.pitch,
+                }
+            })
+        layer.triggerRepaint()
+
+    def _drawTrack(self, vehicle: VehicleMapObject) -> None:
+        layer = vehicle.trackLayer
+        # A line wants two positions. One point is only the marker.
+        if len(vehicle.points) < 2:
+            if vehicle.trackFid is not None:
+                layer.dataProvider().deleteFeatures([vehicle.trackFid])
+                vehicle.trackFid = None
+                layer.triggerRepaint()
+            return
+        geometry = QgsGeometry.fromPolylineXY(list(vehicle.points))
+        if vehicle.trackFid is None:
+            feature = QgsFeature(layer.fields())
+            feature.setGeometry(geometry)
+            _, [added] = layer.dataProvider().addFeatures([feature])
+            vehicle.trackFid = added.id()
+        else:
+            layer.dataProvider().changeGeometryValues({vehicle.trackFid: geometry})
+        layer.triggerRepaint()
 
     def setTrackLength(self, length: int) -> None:
         """Keep at most `length` positions per vehicle; 0 keeps them all."""
         self._trackLength = max(0, int(length))
         for vehicle in self._vehicles.values():
             self._trimTrack(vehicle)
-        if self._waypointLayer is not None:
-            self._waypointLayer.triggerRepaint()
+            if vehicle.points and not sip.isdeleted(vehicle.trackLayer):
+                self._drawTrack(vehicle)
 
     def _trimTrack(self, vehicle: VehicleMapObject) -> None:
-        if self._trackLength == 0 or self._waypointLayer is None:
+        if self._trackLength == 0:
             return
-        excess = len(vehicle.fids) - self._trackLength
+        excess = len(vehicle.points) - self._trackLength
         if excess <= 0:
             return
-        dropped = [vehicle.fids.popleft() for _ in range(excess)]
-        self._waypointLayer.dataProvider().deleteFeatures(dropped)
         for _ in range(excess):
-            vehicle.trackRubberBand.removePoint(0, doUpdate=False)
-        vehicle.trackRubberBand.updatePosition()
-        vehicle.trackRubberBand.update()
+            vehicle.points.popleft()
 
     def _isShownOnMap(self, vehicleTopic: str) -> bool:
         """Whether the vehicle is checked in the live view.
@@ -341,87 +461,48 @@ class FleetMapManager(QObject):
 
     @pyqtSlot(str, bool)
     def onShowOnMapChanged(self, vehicleTopic: str, shown: bool) -> None:
-        if self._waypointLayer is None:
-            print("Error: Waypoint layer not initialized on map changed!")
-            return
-        
-        catIdx = self._waypointLayer.renderer().categoryIndexForLabel(vehicleTopic)
-        if catIdx < 0:
-            # TODO: should this be logged?
-            return
-        # The category holds the marker and the older trail points.
-        self._waypointLayer.renderer().updateCategoryRenderState(catIdx, shown)
-        self._waypointLayer.triggerRepaint()
-        # The track line is a canvas item, not a layer feature, so it hides apart.
-        vehicle = self._vehicles.get(vehicleTopic)
-        if vehicle is not None:
-            vehicle.trackRubberBand.setVisible(shown)
+        group = self._vehicleGroup(vehicleTopic)
+        if group is not None:
+            group.setItemVisibilityChecked(shown)
 
     @pyqtSlot(str, QColor)
-    def onMapColorChanged(self, vehicleTopic: str, color: QColor):
-        if self._waypointLayer is None:
-            print("Error: Waypoint layer not initialized on map color changed!")
+    def onMapColorChanged(self, vehicleTopic: str, color: QColor) -> None:
+        vehicle = self._vehicles.get(vehicleTopic)
+        if vehicle is None or sip.isdeleted(vehicle.positionLayer):
             return
-        
-        catIdx = self._waypointLayer.renderer().categoryIndexForLabel(vehicleTopic)
-        if catIdx < 0:
-            # TODO: should this be logged?
-            return
-
-        # symbol = QgsSymbol.defaultSymbol(self._waypointLayer.geometryType()) # old
-        # symbol.setColor(color) # old
-        symbol = self._createVehicleSymbol(vehicleTopic, color)
-
         state = self._fleetState.vehicleState(vehicleTopic)
         if state is not None:
             state.mapColor = color
-
-        self._waypointLayer.renderer().updateCategorySymbol(catIdx, symbol)
-        self._waypointLayer.triggerRepaint()
+        vehicle.positionLayer.setRenderer(
+            QgsSingleSymbolRenderer(self._positionSymbol(vehicleTopic, color))
+        )
+        vehicle.positionLayer.triggerRepaint()
 
     @pyqtSlot(str)
-    def onLookAtRequested(self, vehicleTopic: str):
-        if vehicleTopic not in self._vehicles: return
-
+    def onLookAtRequested(self, vehicleTopic: str) -> None:
         vehicle = self._vehicles.get(vehicleTopic)
-        if vehicle is None or vehicle.lastFid is None:
+        if vehicle is None or vehicle.positionFid is None:
             return
-
-        if self._waypointLayer is None:
-            print("Error: Waypoint layer not initialized in onLookAtRequested!")
+        if sip.isdeleted(vehicle.positionLayer):
             return
+        iface.mapCanvas().zoomToFeatureIds(vehicle.positionLayer, [vehicle.positionFid])
+        iface.mapCanvas().zoomScale(1000)
 
-        iface.mapCanvas().zoomToFeatureIds(self._waypointLayer, [vehicle.lastFid])
-        iface.mapCanvas().zoomScale(1000) # zoom to fixed scale (e.g. 1:500)
-
-    def clearAllVehicleMarkers(self):
-        if self._waypointLayer is None:
-            print("Error: Waypoint layer not initialized on clear all!")
-            return
-
-        # Clear all features from the vector layer
-        self._waypointLayer.dataProvider().truncate()
-        self._waypointLayer.triggerRepaint()
-
-        # Clear all rubber band tracks and reset vehicle positions
+    def clearAllVehicleMarkers(self) -> None:
         for vehicle in self._vehicles.values():
-            vehicle.trackRubberBand.reset()
+            if not sip.isdeleted(vehicle.positionLayer):
+                vehicle.positionLayer.dataProvider().truncate()
+                vehicle.positionLayer.triggerRepaint()
+            if not sip.isdeleted(vehicle.trackLayer):
+                vehicle.trackLayer.dataProvider().truncate()
+                vehicle.trackLayer.triggerRepaint()
+            vehicle.points.clear()
             vehicle.lastLatitude = None
             vehicle.lastLongitude = None
-            vehicle.fids.clear()
+            vehicle.positionFid = None
+            vehicle.trackFid = None
 
     def cleanup(self) -> None:
-        if self._waypointLayer is None:
-            return
-
-        qgs = QgsProject.instance()
-
-        try:
-            layerId = self._waypointLayer.id()
-        except RuntimeError:
-            # Layer may have been removed externally, e.g. during QGIS shutdown
-            pass
-        else:
-            qgs.removeMapLayer(layerId)
-
-        self._waypointLayer = None
+        self._stripSavedFleet()
+        self._vehicles.clear()
+        self._ready = False

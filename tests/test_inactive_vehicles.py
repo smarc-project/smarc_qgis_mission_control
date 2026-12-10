@@ -30,6 +30,10 @@ class _MapManager:
     def clearAllVehicleMarkers(self): ...
 
 
+class _MapObjects:
+    def onShowOnMapChanged(self, topic, shown): ...
+
+
 @pytest.fixture
 def fleetState(qgis_app):
     mqtt = MqttService(None)
@@ -153,7 +157,9 @@ def test_fleet_control_hides_and_deselects_a_silent_vehicle(fleetState):
 
 
 def test_live_view_hides_the_row_but_keeps_it_on_the_map(fleetState):
-    panel = LiveViewWidget(SimpleNamespace(state=fleetState.state, mapManager=_MapManager()))
+    panel = LiveViewWidget(SimpleNamespace(
+        state=fleetState.state, mapManager=_MapManager(), mapObjects=_MapObjects(),
+    ))
     fleetState.hear(SAM)
     [row] = panel.findChildren(VehicleLiveViewWidget)
     row.setChecked(True)
