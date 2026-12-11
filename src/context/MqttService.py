@@ -214,7 +214,7 @@ class MqttService(QObject):
             else:
                 # unsupported sensor!
                 print(f'unsupported sensor', sensor)
-        elif vehicleSubtopic == '/tst_execution_info':
+        elif vehicleSubtopic == '/direct_execution_info':
             data = json.loads(message.payload)
             tasksExecuting = [
                 WaraPsExecutingTask(
