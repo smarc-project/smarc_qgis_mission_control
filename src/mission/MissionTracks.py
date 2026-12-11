@@ -66,6 +66,13 @@ class MissionTracks(QObject):
 
         self._doc.waypointAdded.connect(self.onWaypointAdded)
         self._doc.beforeWaypointDeleted.connect(self.onBeforeWaypointDeleted)
+        # A moved waypoint leaves the line where it was and joins it where it lands.
+        self._doc.beforeWaypointReordered.connect(
+            lambda taskUuid, fieldName, waypointUuid, fromIndex, toIndex:
+                self.onBeforeWaypointDeleted(taskUuid, fieldName, waypointUuid, fromIndex))
+        self._doc.waypointReordered.connect(
+            lambda taskUuid, fieldName, waypointUuid, fromIndex, toIndex:
+                self.onWaypointAdded(taskUuid, fieldName, waypointUuid))
         self._doc.waypointChanged.connect(self.onWaypointChanged)
 
         self._doc.taskAdded.connect(self.onTaskAdded)
