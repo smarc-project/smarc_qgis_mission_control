@@ -46,6 +46,7 @@ def addMissionGroup(planUuid: UUID) -> QgsLayerTreeGroup:
 
     The SMaRC group is made at the top of the layer tree if it is missing too.
     """
+    _markGroupsSavedWithoutMarks(planUuid)
     group = findMissionGroup(planUuid)
     if group is not None:
         return group
@@ -56,6 +57,27 @@ def addMissionGroup(planUuid: UUID) -> QgsLayerTreeGroup:
     group = smarcGroup.insertGroup(0, f"{planUuid}")
     group.setCustomProperty(MISSION_GROUP_PROPERTY, str(planUuid))
     return group
+
+
+def _markGroupsSavedWithoutMarks(planUuid: UUID) -> None:
+    """Mark the SMaRC group and the plan's group in a project saved before they had marks.
+
+    Those were found by name, so they are found by name here once, and marked. Their
+    layers have no mark either: the plugin's were memory layers, so an unmarked memory
+    layer in the plan's group is taken as ours, and is replaced when the mission loads.
+    The user's other layers in it move out like any other.
+    """
+    root = QgsProject.instance().layerTreeRoot()
+    smarcGroup = root.findGroup(SMARC_GROUP_NAME)
+    if findSmarcGroup() is None and smarcGroup is not None:
+        smarcGroup.setCustomProperty(SMARC_GROUP_PROPERTY, True)
+    group = root.findGroup(str(planUuid))
+    if findMissionGroup(planUuid) is not None or group is None:
+        return
+    group.setCustomProperty(MISSION_GROUP_PROPERTY, str(planUuid))
+    for node in group.findLayers():
+        if node.layer() is not None and node.layer().providerType() == "memory":
+            node.layer().setCustomProperty(MISSION_LAYER_PROPERTY, node.layerId())
 
 
 def addMissionLayer(group: QgsLayerTreeGroup, layer: QgsMapLayer) -> None:

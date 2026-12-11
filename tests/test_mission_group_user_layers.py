@@ -27,7 +27,12 @@ from src.domain.tasks import MovePathTask
 from src.domain.waypoints import GeoPoint
 from src.mission.MissionContext import MissionContext
 from src.mission.MissionDocument import MissionDocument
-from src.mission.MissionLayers import MISSION_GROUP_PROPERTY, findMissionGroup
+from src.mission.MissionLayers import (
+    MISSION_GROUP_PROPERTY,
+    MISSION_LAYER_PROPERTY,
+    SMARC_GROUP_PROPERTY,
+    findMissionGroup,
+)
 
 
 class _Iface:
@@ -170,7 +175,7 @@ def test_a_saved_project_with_a_user_layer_in_the_group_rebuilds_with_only_the_p
     context = MissionContext()
     path = _missionFile(tmp_path)
     doc = _openMission(context, path)
-    # A project saved before mission groups held only the plan
+    # A project saved with a user layer in the mission's group, before the check ran
     userLayerId = _putInGroupOf(doc, _userLayer()).id()
     projectPath = tmp_path / "with-mission.qgz"
     assert QgsProject.instance().write(str(projectPath))
@@ -190,6 +195,43 @@ def test_a_saved_project_with_a_user_layer_in_the_group_rebuilds_with_only_the_p
     assert root.findLayer(userLayerId) is not None
     assert len(iface.messages) == 1
     context.cleanup()
+
+
+def test_a_project_saved_before_groups_had_marks_reuses_its_groups(iface, tmp_path: Path):
+    context = MissionContext()
+    path = _missionFile(tmp_path)
+    doc = _openMission(context, path)
+    geojson = tmp_path / "notes.geojson"
+    geojson.write_text(json.dumps({"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {},
+         "geometry": {"type": "Point", "coordinates": [18.075, 59.305]}}]}))
+    _putInGroupOf(doc, QgsVectorLayer(str(geojson), "my notes", "ogr"))
+    # What a project saved before the marks looks like: groups found by their names
+    project = QgsProject.instance()
+    for layer in project.mapLayers().values():
+        layer.removeCustomProperty(MISSION_LAYER_PROPERTY)
+    for group in project.layerTreeRoot().findGroups(recursive=True):
+        group.removeCustomProperty(MISSION_GROUP_PROPERTY)
+        group.removeCustomProperty(SMARC_GROUP_PROPERTY)
+    projectPath = tmp_path / "unmarked.qgz"
+    assert project.write(str(projectPath))
+    context._missionDocuments.clear()
+    project.clear()
+    assert project.read(str(projectPath))
+    _nextEventLoopTurn()
+
+    context.loadMissionFromFile(path)
+    doc = next(iter(context._missionDocuments.values()))
+    _nextEventLoopTurn()
+
+    root = project.layerTreeRoot()
+    assert _namesIn(root) == ["my notes", "SMaRCMissions"]
+    assert _namesIn(root.children()[1]) == [str(doc.plan.uuid)]
+    assert _layerNamesInGroupOf(doc) == ["Tracks", "Waypoints"]
+    assert sorted(layer.name() for layer in project.mapLayers().values()) == [
+        "Tracks", "Waypoints", "my notes"]
+    context.cleanup()
+    assert _namesIn(root) == ["my notes"]
 
 
 def test_closing_a_mission_keeps_a_layer_put_in_its_group_this_turn(iface, tmp_path: Path):
