@@ -128,8 +128,6 @@ class FleetMapManager(QObject):
 
     @pyqtSlot()
     def _rebuildRemovedLayer(self) -> None:
-        if self._removedRenderer is None:
-            return
         renderer = self._removedRenderer
         features = self._removedFeatures
         self._removedRenderer = None
@@ -145,7 +143,7 @@ class FleetMapManager(QObject):
         for vehicle in self._vehicles.values():
             _, added = provider.addFeatures([features[fid] for fid in vehicle.fids])
             vehicle.fids = deque(f.id() for f in added)
-        # Positions that came in while the layer was gone draw now.
+        # Each vehicle's latest position, if it moved while the layer was gone, draws now.
         for vehicleTopic in self._vehicles:
             self.onVehicleUpdated(vehicleTopic)
         self._waypointLayer.triggerRepaint()
@@ -371,8 +369,7 @@ class FleetMapManager(QObject):
         self._trackLength = max(0, int(length))
         for vehicle in self._vehicles.values():
             self._trimTrack(vehicle)
-        if self._waypointLayer is not None:
-            self._waypointLayer.triggerRepaint()
+        self._repaint()
 
     def _trimTrack(self, vehicle: VehicleMapObject) -> None:
         if self._trackLength == 0 or self._waypointLayer is None:
