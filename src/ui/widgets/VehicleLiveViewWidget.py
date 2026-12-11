@@ -7,7 +7,9 @@ from qgis.PyQt.QtGui import QColor, QMovie
 from qgis.PyQt.QtWidgets import QWidget
 
 from ...context.FleetState import VehicleState
+from ...domain.vehicle import vehicleName
 from ..generated.VehicleLiveViewWidgetUi import Ui_VehicleLiveViewWidget
+from .VehicleHealthBanner import VehicleHealthBanner
 
 
 class VehicleLiveViewWidget(QWidget):
@@ -29,9 +31,15 @@ class VehicleLiveViewWidget(QWidget):
         self.ui.setupUi(self)
 
         self.setup()
+        self._healthBanner = VehicleHealthBanner(self)
+        # Right under the header, so it shows on a collapsed row too.
+        self.ui.verticalLayout_2.insertWidget(
+            self.ui.verticalLayout_2.indexOf(self.ui.header) + 1,
+            self._healthBanner,
+        )
 
     def setup(self):
-        self.ui.vehicleNameLabel.setText(self._vehicleTopic.split('/')[-1])
+        self.ui.vehicleNameLabel.setText(vehicleName(self._vehicleTopic))
         self.ui.modeLabel.setText('')
         self.ui.statusLabel.setText('Status')
 
@@ -113,6 +121,7 @@ class VehicleLiveViewWidget(QWidget):
         else:
             self.ui.taskValueLabel.setText('?')
             self.ui.statusLabel.setText('Other')
+        self._healthBanner.showHealth(state.health)
 
     @pyqtSlot(bool)
     def onShowOnMapChanged(self, state: bool):

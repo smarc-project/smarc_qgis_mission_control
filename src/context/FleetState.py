@@ -7,6 +7,7 @@ from qgis.core import QgsApplication
 from qgis.PyQt.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
 from qgis.PyQt.QtGui import QColor
 
+from ..domain.vehicle import HealthMarker
 from ..domain.waraps import WaraPsExecutingTask
 from .MqttService import (
     MqttService,
@@ -28,6 +29,12 @@ class VehicleState:
     roll      : float | None = None
     pitch     : float | None = None
     mode      : str   | None = ""
+    # The word from waraps/sensor/health (a VehicleHealth, or a newer one), None until
+    # the vehicle sends it (one without a health node never does), NOT_REPORTED once it
+    # stopped.
+    health    : str | HealthMarker | None = None
+    # When health last arrived, on FleetState's clock.
+    healthHeard: float = 0.0
 
     executingTasks: list[WaraPsExecutingTask] | None = None
 
@@ -42,7 +49,11 @@ class VehicleState:
 
 # Seconds without any message before a vehicle counts as inactive.
 DEFAULT_INACTIVE_TIMEOUT = 60
-# How often silent vehicles are looked for.
+# Seconds without waraps/sensor/health before the vehicle's health counts as unknown.
+# smarc2 sends it once per ~1 s pulse and stops when its sample goes stale, while the
+# position keeps coming; 5 s rides out a few late pulses.
+HEALTH_TIMEOUT = 5
+# How often silent vehicles (and stale health) are looked for.
 INACTIVE_CHECK_INTERVAL = 1000 # ms
 
 
@@ -54,6 +65,8 @@ class FleetState(QObject):
     vehicleReturned = pyqtSignal(str)
     vehicleUpdated = pyqtSignal(str)
     vehicleHeartbeat = pyqtSignal(str)
+    # vehicleTopic, its new health word, or HealthMarker.NOT_REPORTED once it went stale.
+    vehicleHealthChanged = pyqtSignal(str, object)
     
     _vehicles: dict[str, VehicleState]
 
@@ -95,6 +108,13 @@ class FleetState(QObject):
         for vehicleTopic, state in self._vehicles.items():
             active = (self._inactiveTimeout == 0
                       or now - state.lastHeard < self._inactiveTimeout)
+            # A silent vehicle's health is as unknown as a stale one, so a hidden card
+            # keeps no message behind and does not come back with an old error. Only a
+            # word goes stale; NOT_REPORTED stays until the next word.
+            if isinstance(state.health, str) and (
+                not active or now - state.healthHeard > HEALTH_TIMEOUT
+            ):
+                self._markHealthNotReported(vehicleTopic, state)
             if active == state.active:
                 continue
             state.active = active
@@ -102,6 +122,12 @@ class FleetState(QObject):
                 self.vehicleReturned.emit(vehicleTopic)
             else:
                 self.vehicleExpired.emit(vehicleTopic)
+
+    def _markHealthNotReported(self, vehicleTopic: str, state: VehicleState) -> None:
+        # Not None: a stale error must not look like a vehicle that never had a problem.
+        state.health = HealthMarker.NOT_REPORTED
+        self.vehicleUpdated.emit(vehicleTopic)
+        self.vehicleHealthChanged.emit(vehicleTopic, state.health)
 
     def _ensureVehicle(self, vehicleTopic: str):
         if vehicleTopic not in self._vehicles:
@@ -157,8 +183,15 @@ class FleetState(QObject):
             state.roll = event.roll
         if event.pitch is not None:
             state.pitch = event.pitch
+        if event.health is not None:
+            state.healthHeard = self._clock()
+        healthChanged = event.health is not None and event.health != state.health
+        if healthChanged:
+            state.health = event.health
 
         self.vehicleUpdated.emit(event.vehicleTopic)
+        if healthChanged:
+            self.vehicleHealthChanged.emit(event.vehicleTopic, state.health)
 
     def onVehicleTaskStateEvent(self, event: VehicleTaskStateEvent):
         self._ensureVehicle(event.vehicleTopic)

@@ -5,9 +5,11 @@ from qgis.PyQt.QtGui import QMovie
 from qgis.PyQt.QtWidgets import QHeaderView, QWidget
 
 from ...context.FleetState import VehicleState
+from ...domain.vehicle import vehicleName
 from ...domain.waraps import WaraPsExecutingTask
 from ...model.SchemaBasedModel import SchemaBasedModel
 from ..generated.VehicleCardWidgetUi import Ui_VehicleCardWidget
+from .VehicleHealthBanner import VehicleHealthBanner
 
 
 class VehicleCardWidget(QWidget):
@@ -24,8 +26,14 @@ class VehicleCardWidget(QWidget):
         self.ui = Ui_VehicleCardWidget()
         self.ui.setupUi(self)
         self.setupUi2()
+        self._healthBanner = VehicleHealthBanner(self)
+        # Right under the header, so it shows on a collapsed card too.
+        self.ui.verticalLayout.insertWidget(
+            self.ui.verticalLayout.indexOf(self.ui.header) + 1,
+            self._healthBanner,
+        )
 
-        self.setName(name.split('/')[-1])
+        self.setName(vehicleName(name))
         self._name = name
         # Empty until the vehicle's mode is known; see updateState.
         self.ui.modeLabel.setText('')
@@ -140,6 +148,7 @@ class VehicleCardWidget(QWidget):
         self.ui.modeLabel.setText(f'({state.mode})' if state.mode else '')
 
         self._taskListModel.setItems(state.executingTasks)
+        self._healthBanner.showHealth(state.health)
 
         if state.executingTasks is not None:
             if len(state.executingTasks):
