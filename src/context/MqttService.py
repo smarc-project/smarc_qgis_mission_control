@@ -20,6 +20,17 @@ from ..domain.missionplan import MissionPlan
 from ..domain.waraps import WaraPsAvailableTask, WaraPsExecutingTask
 from ..domain.waypoints import GeoPoint
 
+# Free-text responses from officers before WARA-PS 1.1.2 that are not a refusal.
+ACCEPTED_RESPONSES = ('accepted', 'ok', 'pong')
+
+
+@dataclass
+class SentPlan:
+    """A mission plan we sent to one vehicle, until the officer says how it ended."""
+    tstUuid: str
+    # task-uuid → how the operator knows it, the tst-uuid being "mission plan".
+    names: dict[str, str]
+
 
 @dataclass
 class VehicleEvent:
@@ -59,6 +70,8 @@ class MqttService(QObject):
     vehicleHeard = pyqtSignal(str)
     # vehicleTopic, the command in the operator's words ("the mission plan"), the officer's reason.
     commandRefused = pyqtSignal(str, str, str)
+    # vehicleTopic, what failed after it started ('mission plan', 'task "Survey"'), the reason.
+    commandFailed = pyqtSignal(str, str, str)
 
     _client: mqtt.Client | None
     _context: str
@@ -78,6 +91,9 @@ class MqttService(QObject):
         # commands whose refusal is shown and which the officer has not answered yet.
         # Its replies share the topic with replies to other operators' commands.
         self._commandsAwaitingReply: dict[str, dict[str, str]] = {}
+        # vehicleTopic → {com-uuid → our plan}, from start-tst until its end. A 1.1.2
+        # officer answers a started plan on its tst-uuid, then each of its tasks on theirs.
+        self._plansSent: dict[str, dict[str, SentPlan]] = {}
 
         self._connect_event = threading.Event()
 
@@ -252,21 +268,62 @@ class MqttService(QObject):
 
     @pyqtSlot(str)
     def forgetCommandsAwaitingReply(self, vehicleTopic: str) -> None:
-        """A silent vehicle may never answer; its replies would otherwise be awaited forever."""
-        self._commandsAwaitingReply.pop(vehicleTopic, None)
+        """A silent vehicle may never answer; its replies would otherwise be awaited forever.
+
+        A plan it already runs is kept: a vehicle that dives goes silent, and its plan
+        can still fail when it is heard again.
+        """
+        awaiting = self._commandsAwaitingReply.pop(vehicleTopic, {})
+        plans = self._plansSent.get(vehicleTopic, {})
+        for comUuid in awaiting:
+            plans.pop(comUuid, None)
 
     def _readReply(self, vehicleTopic: str, payload: bytes) -> None:
-        """Report a refusal of one of our commands; "accepted", "ok" and "pong" stay quiet."""
+        """Report a refusal of one of our commands, or a failure of a plan we started.
+
+        WARA-PS 1.1.2 refuses with "failed" and a fail-reason; officers before it
+        put the reason itself in the response.
+        """
         data = json.loads(payload)
         # A start-task reply has no "response", only the started task's status.
         if 'response' not in data:
             return
+        response = data['response']
         awaiting = self._commandsAwaitingReply.get(vehicleTopic, {})
-        words = awaiting.pop(data.get('response-to'), None)
-        if words is None:
+        plans = self._plansSent.get(vehicleTopic, {})
+        # 1.1.2's running and finished name no command, only the tst-uuid our start-tst
+        # sent; an officer that adds response-to names it too. After running, a failed
+        # for that command is the plan or one of its tasks failing.
+        if response in ('running', 'finished'):
+            for comUuid, plan in list(plans.items()):
+                if data.get('task-uuid') != plan.tstUuid and data.get('response-to') != comUuid:
+                    continue
+                awaiting.pop(comUuid, None)
+                # One of its tasks finishing leaves the plan running; no task-uuid is the plan.
+                if response == 'finished' and data.get('task-uuid') in (None, plan.tstUuid):
+                    del plans[comUuid]
+            # Whatever other command of ours it answers was not refused either.
+            awaiting.pop(data.get('response-to'), None)
             return
-        if data['response'] not in ('accepted', 'ok', 'pong'):
-            self.commandRefused.emit(vehicleTopic, words, data['response'])
+        comUuid = data.get('response-to')
+        words = awaiting.pop(comUuid, None)
+        if words is not None:
+            # A refusal, or an officer before 1.1.2 accepting: nothing more comes for it.
+            plans.pop(comUuid, None)
+            if response not in ACCEPTED_RESPONSES:
+                self.commandRefused.emit(vehicleTopic, words, data.get('fail-reason', response))
+            return
+        plan = plans.get(comUuid)
+        if plan is None:
+            return
+        taskUuid = data.get('task-uuid')
+        failedWhat = plan.names.get(taskUuid)
+        if failedWhat is None:
+            return
+        if response == 'failed':
+            self.commandFailed.emit(vehicleTopic, failedWhat, data.get('fail-reason', response))
+        if taskUuid == plan.tstUuid:
+            del plans[comUuid]
 
     @pyqtSlot(MissionPlan, set)
     def onPublishMissionPlan(self, plan: MissionPlan, vehicleTopics: set[str]):
@@ -294,6 +351,10 @@ class MqttService(QObject):
             "com-uuid": str(uuid4()),
             "sender": self._senderId,
         }
+        names = {str(task.uuid): f'task "{task.description or task.type}"' for task in plan.leaves()}
+        names[str(plan.uuid)] = 'mission plan'
+        sent = self._plansSent.setdefault(vehicleTopic, {})
+        sent[data['com-uuid']] = SentPlan(str(plan.uuid), names)
         self._publishCommand(vehicleTopic, topic, data, refusalWords='the mission plan')
 
     @pyqtSlot(set)
