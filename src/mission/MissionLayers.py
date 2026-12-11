@@ -80,7 +80,7 @@ def findSharedGroup() -> QgsLayerTreeGroup | None:
 
 
 def _missionGroups() -> list[QgsLayerTreeGroup]:
-    """Each open plan's group: one per plan, so a pasted copy of a group is not in it."""
+    """One group per plan uuid marked in the project: the original, not a pasted copy."""
     planUuids = {
         group.customProperty(MISSION_GROUP_PROPERTY)
         for group in QgsProject.instance().layerTreeRoot().findGroups(recursive=True)

@@ -69,7 +69,10 @@ class MissionContext(QObject):
         if not moved:
             return
         names = ", ".join(f'"{node.name()}"' for node in moved)
-        iface.messageBar().pushInfo(None, f"Moved {names} out: a mission's group holds only the plan.")
+        iface.messageBar().pushInfo(
+            None,
+            f"Moved {names} out: SMaRC mission groups hold only the mission plans.",
+        )
         if any(isinstance(node, QgsLayerTreeLayer) and node.layer() is activeLayer
                for node in moved):
             iface.setActiveLayer(activeLayer)
