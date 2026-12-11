@@ -120,8 +120,7 @@ class MissionLayerBridge(QObject):
             layerGroup = sharedGroup.insertGroup(0, f"{planUuid}")
             layerGroup.setCustomProperty(MISSION_GROUP_PROPERTY, str(planUuid))
         else:
-            # Our layers from an opened project or an earlier load of this mission.
-            # The user's own layers in the group stay where they are.
+            # Our layers from an opened project or an earlier load of this mission
             qgs.removeMapLayers(missionLayerIds(layerGroup))
 
         return layerGroup
@@ -494,17 +493,7 @@ class MissionLayerBridge(QObject):
 
         sharedGroup = findSharedGroup()
         if layerGroup is not None:
-            # What is left in our group is the user's. Removing the group would take those
-            # layers out of the project too, so they move out beside the shared group, or
-            # beside our own group if the user dragged it out of the shared group.
-            parent = layerGroup.parent()
-            besideNode = sharedGroup if parent is sharedGroup else layerGroup
-            besideParent = besideNode.parent()
-            index = besideParent.children().index(besideNode)
-            for node in layerGroup.children():
-                besideParent.insertChildNode(index, node.clone())
-                index += 1
-            parent.removeChildNode(layerGroup)
+            layerGroup.parent().removeChildNode(layerGroup)
         # The last mission takes the shared group with it, also when the user dragged its
         # group out of it. A group left in the layer tree is removed during QGIS's own
         # teardown, after its layer panel is gone, and that crashes QGIS on quit.

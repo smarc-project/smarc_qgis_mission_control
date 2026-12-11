@@ -2,15 +2,16 @@ import json
 from pathlib import Path
 from uuid import UUID
 
-from qgis.core import QgsPointXY
+from qgis.core import QgsLayerTreeLayer, QgsLayerTreeNode, QgsPointXY, QgsProject
 from qgis.utils import iface
 
-from qgis.PyQt.QtCore import QObject, pyqtSignal, pyqtSlot
+from qgis.PyQt.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
 
 from ..domain.missionplan import GroupKind, MissionPlan
 from ..domain.tasks import PendingWaypointTask
 from ..domain.taskspatial import iterTaskWaypoints
 from .MissionDocument import MissionDocument
+from .MissionLayers import moveUserNodesOutOfMissionGroups
 from .MissionMapManager import MissionMapManager
 
 __all__ = ["MissionContext"]
@@ -34,6 +35,10 @@ class MissionContext(QObject):
     # The document whose signals are connected, so disconnecting it (on a switch and in
     # cleanup) never depends on what the active uuid maps to.
     _boundDocument: MissionDocument | None
+    # Runs on the event-loop turn after layer-tree nodes were added. A drop in the Layers
+    # panel inserts the dropped nodes and then removes the dragged rows by index, so moving
+    # nodes from inside that signal would shift the rows it removes.
+    _userNodesCheck: QTimer
     mapManager: MissionMapManager
 
     def __init__(self, parent: QObject | None = None):
@@ -44,6 +49,31 @@ class MissionContext(QObject):
         self._boundDocument = None
         self.mapManager = MissionMapManager(self)
         self.mapManager.initialWaypointPicked.connect(self.onInitialWaypointPicked)
+
+        self._userNodesCheck = QTimer(self)
+        self._userNodesCheck.setSingleShot(True)
+        self._userNodesCheck.setInterval(0)
+        self._userNodesCheck.timeout.connect(self._moveUserNodesOutOfMissionGroups)
+        QgsProject.instance().layerTreeRoot().addedChildren.connect(self._onLayerTreeNodesAdded)
+
+    @pyqtSlot(QgsLayerTreeNode, int, int)
+    def _onLayerTreeNodesAdded(self, parent: QgsLayerTreeNode, indexFrom: int,
+                               indexTo: int) -> None:
+        self._userNodesCheck.start()
+
+    def _moveUserNodesOutOfMissionGroups(self) -> None:
+        # The layer QGIS just added is the active one. Keeping it active once it moved out
+        # keeps the next added layer next to it, rather than in the mission's group again.
+        activeLayer = iface.activeLayer()
+        moved = moveUserNodesOutOfMissionGroups()
+        if not moved:
+            return
+        names = ", ".join(f'"{node.name()}"' for node in moved)
+        iface.messageBar().pushInfo(
+            None, f"Moved {names} out of the mission's group. Mission groups hold only the plan.")
+        if any(isinstance(node, QgsLayerTreeLayer) and node.layer() is activeLayer
+               for node in moved):
+            iface.setActiveLayer(activeLayer)
 
     def _unbindDocument(self) -> None:
         doc = self._boundDocument
@@ -96,6 +126,9 @@ class MissionContext(QObject):
         p = Path(path)
         with p.open() as fp:
             plan = MissionPlan.fromJson(json.load(fp))
+        # Loading clears our old layers out of the plan's group: anything of the user's in it
+        # (a project opened this turn, before the check ran) moves out first.
+        self._moveUserNodesOutOfMissionGroups()
         if plan.uuid in self._missionDocuments:
             # A second document for the plan would clear the open one's layer group and
             # leave two missions under one uuid.
@@ -182,6 +215,10 @@ class MissionContext(QObject):
         self.editingAboutToFinish.emit()
 
     def cleanup(self) -> None:
+        QgsProject.instance().layerTreeRoot().addedChildren.disconnect(self._onLayerTreeNodesAdded)
+        self._userNodesCheck.stop()
+        # Closing removes the missions' groups with everything in them
+        self._moveUserNodesOutOfMissionGroups()
         for doc in self._missionDocuments.values():
             doc.layerBridge.cleanup()
 

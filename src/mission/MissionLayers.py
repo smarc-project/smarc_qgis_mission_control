@@ -1,6 +1,12 @@
 from uuid import UUID
 
-from qgis.core import QgsLayerTreeGroup, QgsMapLayer, QgsProject
+from qgis.core import (
+    QgsLayerTreeGroup,
+    QgsLayerTreeLayer,
+    QgsLayerTreeNode,
+    QgsMapLayer,
+    QgsProject,
+)
 
 __all__ = [
     "MISSION_GROUP_PROPERTY",
@@ -10,6 +16,7 @@ __all__ = [
     "findMissionGroup",
     "findSharedGroup",
     "missionLayerIds",
+    "moveUserNodesOutOfMissionGroups",
 ]
 
 # Marks a mission's layer group with its plan's uuid. The Layers panel moves a dragged
@@ -19,12 +26,10 @@ __all__ = [
 # the project.
 MISSION_GROUP_PROPERTY = "smarc_qgis_mission_control/missionPlan"
 
-# Marks a layer the plugin made for a mission. A mission's group also holds the user's
-# own layers (QGIS adds a new layer next to the selected one), and the mark is saved with
-# the project, so the group in an opened project can be cleared of our old layers alone.
-# The mark is the layer's own id, and a layer is ours only while the two match: Duplicate
-# Layer copies custom properties to a clone with a new id, and that copy is the user's. A
-# saved project keeps layer ids, so its layers still match.
+# Marks a layer the plugin made for a mission, which tells it from a layer the user put in a
+# mission's group. The mark is the layer's own id, and a layer is ours only while the two
+# match: Duplicate Layer copies custom properties to a clone with a new id, and that copy is
+# the user's. A saved project keeps layer ids, so its layers still match.
 MISSION_LAYER_PROPERTY = "smarc_qgis_mission_control/missionLayer"
 
 # Marks the group that holds the missions' groups (named SMaRCMissions when we make it).
@@ -40,13 +45,14 @@ def addMissionLayer(group: QgsLayerTreeGroup, layer: QgsMapLayer) -> None:
     group.addLayer(layer)
 
 
+def _isMissionLayer(node: QgsLayerTreeLayer) -> bool:
+    return (node.layer() is not None
+            and node.layer().customProperty(MISSION_LAYER_PROPERTY) == node.layerId())
+
+
 def missionLayerIds(group: QgsLayerTreeGroup) -> list[str]:
     """The ids of the plugin's own layers anywhere in `group`, not the user's."""
-    return [
-        node.layerId() for node in group.findLayers()
-        if node.layer() is not None
-        and node.layer().customProperty(MISSION_LAYER_PROPERTY) == node.layerId()
-    ]
+    return [node.layerId() for node in group.findLayers() if _isMissionLayer(node)]
 
 
 def findMissionGroup(planUuid: UUID) -> QgsLayerTreeGroup | None:
@@ -71,3 +77,64 @@ def findSharedGroup() -> QgsLayerTreeGroup | None:
         if group.customProperty(SHARED_GROUP_PROPERTY, False):
             return group
     return None
+
+
+def _missionGroups() -> list[QgsLayerTreeGroup]:
+    """Each open plan's group: one per plan, so a pasted copy of a group is not in it."""
+    planUuids = {
+        group.customProperty(MISSION_GROUP_PROPERTY)
+        for group in QgsProject.instance().layerTreeRoot().findGroups(recursive=True)
+    } - {None}
+    return [findMissionGroup(UUID(planUuid)) for planUuid in sorted(planUuids)]
+
+
+def _nextUserNode() -> tuple[QgsLayerTreeNode, QgsLayerTreeGroup] | None:
+    """A node the user put in one of our groups, and the outermost of our groups it is in."""
+    missionGroups = _missionGroups()
+    sharedGroup = findSharedGroup()
+    ourGroups = missionGroups + ([sharedGroup] if sharedGroup is not None else [])
+    for group in ourGroups:
+        for node in group.children():
+            if group is sharedGroup:
+                ours = any(node is missionGroup for missionGroup in missionGroups)
+            else:
+                ours = isinstance(node, QgsLayerTreeLayer) and _isMissionLayer(node)
+            if ours:
+                continue
+            outermost = group
+            while any(outermost.parent() is ourGroup for ourGroup in ourGroups):
+                outermost = outermost.parent()
+            return node, outermost
+    return None
+
+
+def _dropOurMarks(group: QgsLayerTreeGroup) -> None:
+    for node in [group, *group.findGroups(recursive=True)]:
+        node.removeCustomProperty(MISSION_GROUP_PROPERTY)
+        node.removeCustomProperty(SHARED_GROUP_PROPERTY)
+
+
+def moveUserNodesOutOfMissionGroups() -> list[QgsLayerTreeNode]:
+    """Move every layer and group the user put in one of our groups to just above it.
+
+    Our groups hold only the plan: a layer in a mission's group would look like part of the
+    mission, but it is not saved with it, and reloading or closing the mission clears the
+    group. A node goes above the outermost of our groups it is in, which is where the user is
+    looking, and is in the user's own group when they moved our group into one. QGIS puts a
+    new layer next to the selected one, so this is called after layers are added. Returns
+    the moved nodes.
+    """
+    moved = []
+    while (found := _nextUserNode()) is not None:
+        node, outermost = found
+        clone = node.clone()
+        if isinstance(clone, QgsLayerTreeGroup) and not missionLayerIds(clone):
+            # A pasted copy of one of our groups carries our marks but none of our layers:
+            # it is the user's, and keeping the marks would make it look like a mission's.
+            _dropOurMarks(clone)
+        parent = outermost.parent()
+        # The copy goes in before the node is removed, so a layer stays in the project.
+        parent.insertChildNode(parent.children().index(outermost), clone)
+        node.parent().removeChildNode(node)
+        moved.append(clone)
+    return moved
