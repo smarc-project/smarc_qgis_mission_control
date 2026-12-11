@@ -95,7 +95,7 @@ class FleetMapManager(QObject):
         self._rebuildTimer.setInterval(0)
         self._rebuildTimer.timeout.connect(self._rebuildRemovedLayer)
         # Not the layer's willBeDeleted: that comes from its destructor, too late to read it.
-        QgsProject.instance().layerWillBeRemoved[QgsMapLayer].connect(self._keepRemovedLayer)
+        QgsProject.instance().layerWillBeRemoved[QgsMapLayer].connect(self._saveLayerBeforeRemoval)
         # If a layer is created at this point, it will mark QgsProject as dirty. This
         # will cause a popup to appear asking the user whether they want to save or
         # discard their project changes -- even if no project is loaded!
@@ -115,9 +115,9 @@ class FleetMapManager(QObject):
         self._fleetState.vehicleUpdated.connect(self.onVehicleUpdated)
 
     # No @pyqtSlot: this QGIS refuses a decorated slot for a QgsMapLayer* signal.
-    def _keepRemovedLayer(self, layer: QgsMapLayer) -> None:
+    def _saveLayerBeforeRemoval(self, layer: QgsMapLayer) -> None:
         # The vehicles are live data, not the project's: Project > New or Open, or
-        # removing the layer, must not take them off the map. Keep what the layer
+        # removing the layer, must not take them off the map. Save what the layer
         # holds while it still exists, and make it again once QGIS is done.
         if layer is not self._waypointLayer:
             return
@@ -277,21 +277,21 @@ class FleetMapManager(QObject):
 
         return symbol
 
-    def _categories(self) -> QgsCategorizedSymbolRenderer | None:
+    def _renderer(self) -> QgsCategorizedSymbolRenderer | None:
         """Each vehicle's colour and checkbox: the layer's renderer, or the removed
         layer's until the layer is made again. None until QGIS has finished starting."""
         if self._waypointLayer is not None:
             return self._waypointLayer.renderer()
         return self._removedRenderer
 
-    def _repaint(self) -> None:
+    def _repaintLayer(self) -> None:
         if self._waypointLayer is not None:
             self._waypointLayer.triggerRepaint()
 
     @pyqtSlot(str)
     def onVehicleDiscovered(self, vehicleTopic: str):
-        categories = self._categories()
-        if vehicleTopic in self._vehicles or categories is None:
+        renderer = self._renderer()
+        if vehicleTopic in self._vehicles or renderer is None:
             return
 
         state = self._fleetState.vehicleState(vehicleTopic)
@@ -300,7 +300,7 @@ class FleetMapManager(QObject):
         symbol = self._createVehicleSymbol(vehicleTopic, state.mapColor)
         # A new vehicle starts shown.
         category = QgsRendererCategory(vehicleTopic, symbol, vehicleTopic, True)
-        categories.addCategory(category)
+        renderer.addCategory(category)
 
         rb = QgsRubberBand(iface.mapCanvas())
         rb.setColor(QColor(0x7F, 0x7F, 0x7F, 200))
@@ -369,7 +369,7 @@ class FleetMapManager(QObject):
         self._trackLength = max(0, int(length))
         for vehicle in self._vehicles.values():
             self._trimTrack(vehicle)
-        self._repaint()
+        self._repaintLayer()
 
     def _trimTrack(self, vehicle: VehicleMapObject) -> None:
         if self._trackLength == 0 or self._waypointLayer is None:
@@ -396,17 +396,17 @@ class FleetMapManager(QObject):
 
     @pyqtSlot(str, bool)
     def onShowOnMapChanged(self, vehicleTopic: str, shown: bool) -> None:
-        categories = self._categories()
-        if categories is None:
+        renderer = self._renderer()
+        if renderer is None:
             return
 
-        catIdx = categories.categoryIndexForLabel(vehicleTopic)
+        catIdx = renderer.categoryIndexForLabel(vehicleTopic)
         if catIdx < 0:
             # TODO: should this be logged?
             return
         # The category holds the marker and the older trail points.
-        categories.updateCategoryRenderState(catIdx, shown)
-        self._repaint()
+        renderer.updateCategoryRenderState(catIdx, shown)
+        self._repaintLayer()
         # The track line is a canvas item, not a layer feature, so it hides apart.
         vehicle = self._vehicles.get(vehicleTopic)
         if vehicle is not None:
@@ -414,11 +414,11 @@ class FleetMapManager(QObject):
 
     @pyqtSlot(str, QColor)
     def onMapColorChanged(self, vehicleTopic: str, color: QColor):
-        categories = self._categories()
-        if categories is None:
+        renderer = self._renderer()
+        if renderer is None:
             return
 
-        catIdx = categories.categoryIndexForLabel(vehicleTopic)
+        catIdx = renderer.categoryIndexForLabel(vehicleTopic)
         if catIdx < 0:
             # TODO: should this be logged?
             return
@@ -431,8 +431,8 @@ class FleetMapManager(QObject):
         if state is not None:
             state.mapColor = color
 
-        categories.updateCategorySymbol(catIdx, symbol)
-        self._repaint()
+        renderer.updateCategorySymbol(catIdx, symbol)
+        self._repaintLayer()
 
     @pyqtSlot(str)
     def onLookAtRequested(self, vehicleTopic: str):
@@ -466,7 +466,7 @@ class FleetMapManager(QObject):
     def cleanup(self) -> None:
         qgs = QgsProject.instance()
         # Unloading takes the layer away for good: no rebuild.
-        qgs.layerWillBeRemoved[QgsMapLayer].disconnect(self._keepRemovedLayer)
+        qgs.layerWillBeRemoved[QgsMapLayer].disconnect(self._saveLayerBeforeRemoval)
         # Project > Exit clears the project before plugins unload, which queues one.
         self._rebuildTimer.stop()
         self._removedRenderer = None
