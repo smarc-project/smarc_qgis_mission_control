@@ -2,10 +2,11 @@ from types import SimpleNamespace
 
 import pytest
 import qgis.utils
-from qgis.core import QgsProject
+from qgis.core import QgsProject, QgsVectorLayer
 from qgis.gui import QgsRubberBand
 
 from qgis.PyQt.QtCore import QObject, pyqtSignal
+from qgis.PyQt.QtGui import QColor
 from qgis.PyQt.QtWidgets import QMainWindow
 
 from src.context.FleetMapManager import FleetMapManager
@@ -135,41 +136,114 @@ def _markersShown(topic: str) -> bool:
     return renderer.categories()[renderer.categoryIndexForLabel(topic)].renderState()
 
 
-def _noTrackLeft() -> None:
+def _colour(topic: str) -> str:
+    [layer] = QgsProject.instance().mapLayersByName("SMaRCVehiclePositionLayer")
+    renderer = layer.renderer()
+    # Keep the list: the symbol belongs to its category.
+    categories = renderer.categories()
+    symbol = categories[renderer.categoryIndexForLabel(topic)].symbol()
+    return symbol.symbolLayer(0).fillColor().name()
+
+
+def _bandsByLength() -> list[tuple[int, bool]]:
+    """Each track line's vertex count and whether it is drawn, shortest first.
+
+    QGIS doubles a line's first point, so one position is two vertices."""
     scene = qgis.utils.iface.mapCanvas().scene()
-    bands = [item for item in scene.items() if isinstance(item, QgsRubberBand)]
-    assert bands
-    assert all(band.numberOfVertices() == 0 and not band.isVisible() for band in bands)
+    bands = [i for i in scene.items() if isinstance(i, QgsRubberBand)]
+    return sorted((band.numberOfVertices(), band.isVisible()) for band in bands)
 
 
-def test_a_cleared_project_keeps_the_vehicle_layer_gone(qgis_app, fleet):
-    states, _manager = fleet
-    states.move(SAM, 0.0, 59.0)
+def _twoVehiclesOnTheMap(manager, states):
+    """sam1 three positions, red and unchecked; lolo1 one position, shown."""
+    for lon in range(3):
+        states.move(SAM, float(lon), 59.0)
     states.move(LOLO, 10.0, 58.0)
-    project = QgsProject.instance()
+    manager.onMapColorChanged(SAM, QColor("#ff0000"))
+    manager.onShowOnMapChanged(SAM, False)
 
-    # What Project > New and Project > Open do to every layer first.
+
+def _assertSameTwoVehicles():
+    project = QgsProject.instance()
+    assert len(project.mapLayersByName("SMaRCVehiclePositionLayer")) == 1
+    assert _track(SAM) == [(0.0, False), (1.0, False), (2.0, True)]
+    assert _track(LOLO) == [(10.0, True)]
+    assert _colour(SAM) == "#ff0000"
+    assert not _markersShown(SAM)
+    assert _markersShown(LOLO)
+    # The track lines on the canvas still match the points.
+    assert _bandsByLength() == [(2, True), (3, False)]
+    # Our layer is not the user's work: no save prompt for it.
+    assert not project.isDirty()
+
+
+def test_project_new_brings_the_vehicles_back_as_they_were(qgis_app, fleet):
+    states, manager = fleet
+    _twoVehiclesOnTheMap(manager, states)
+    project = QgsProject.instance()
+    project.setDirty(False)
+
+    # What Project > New does.
     project.clear()
-    qgis_app.processEvents()
-    # A position that arrives after the clear must not draw, and must not fail.
-    states.move(SAM, 1.0, 59.0)
-
+    # Made again on the next event-loop turn, once Project > New or Open is done.
     assert project.mapLayersByName("SMaRCVehiclePositionLayer") == []
-    _noTrackLeft()
+    qgis_app.processEvents()
+
+    _assertSameTwoVehicles()
+    # And the next position draws.
+    states.move(LOLO, 11.0, 58.0)
+    assert _track(LOLO) == [(10.0, False), (11.0, True)]
 
 
-def test_removing_the_vehicle_layer_keeps_it_gone(qgis_app, fleet):
-    states, _manager = fleet
-    states.move(SAM, 0.0, 59.0)
+def test_project_open_brings_the_vehicles_back_as_they_were(qgis_app, fleet, tmp_path):
+    states, manager = fleet
     project = QgsProject.instance()
+    # A project saved with the vehicle layer in it, and a layer of the user's.
+    mine = QgsVectorLayer("point?crs=epsg:4326", "my own layer", "memory")
+    project.addMapLayer(mine)
+    saved = str(tmp_path / "saved.qgz")
+    assert project.write(saved)
+    _twoVehiclesOnTheMap(manager, states)
+    project.setDirty(False)
+
+    assert project.read(saved)
+    qgis_app.processEvents()
+
+    _assertSameTwoVehicles()
+    assert len(project.mapLayersByName("my own layer")) == 1
+    states.move(SAM, 3.0, 59.0)
+    assert [x for x, _ in _track(SAM)] == [0.0, 1.0, 2.0, 3.0]
+    project.removeMapLayers([l.id() for l in project.mapLayersByName("my own layer")])
+
+
+def test_a_removed_vehicle_layer_comes_back(qgis_app, fleet):
+    states, manager = fleet
+    _twoVehiclesOnTheMap(manager, states)
+    project = QgsProject.instance()
+    project.setDirty(False)
     [layer] = project.mapLayersByName("SMaRCVehiclePositionLayer")
 
     project.removeMapLayer(layer.id())
     qgis_app.processEvents()
-    states.move(SAM, 1.0, 59.0)
 
-    assert project.mapLayersByName("SMaRCVehiclePositionLayer") == []
-    _noTrackLeft()
+    _assertSameTwoVehicles()
+
+
+def test_what_arrives_before_the_layer_is_back_still_draws(qgis_app, fleet):
+    states, manager = fleet
+    states.move(SAM, 0.0, 59.0)
+
+    QgsProject.instance().clear()
+    # MQTT can deliver while QGIS is still reading an opened project.
+    states.move(SAM, 1.0, 59.0)
+    states.move(LOLO, 10.0, 58.0)
+    manager.onShowOnMapChanged(LOLO, False)
+    qgis_app.processEvents()
+
+    assert _track(SAM) == [(0.0, False), (1.0, True)]
+    assert _track(LOLO) == [(10.0, True)]
+    assert not _markersShown(LOLO)
+    assert _bandsByLength() == [(2, False), (2, True)]
 
 
 def test_unchecking_a_vehicle_hides_its_track_and_checking_brings_it_back(fleet):
