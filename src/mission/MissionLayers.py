@@ -11,10 +11,12 @@ from qgis.core import (
 __all__ = [
     "MISSION_GROUP_PROPERTY",
     "MISSION_LAYER_PROPERTY",
-    "SHARED_GROUP_PROPERTY",
+    "SMARC_GROUP_NAME",
+    "SMARC_GROUP_PROPERTY",
+    "addMissionGroup",
     "addMissionLayer",
     "findMissionGroup",
-    "findSharedGroup",
+    "findSmarcGroup",
     "missionLayerIds",
     "moveUserNodesOutOfMissionGroups",
 ]
@@ -24,7 +26,7 @@ __all__ = [
 # held group node goes stale; the group is looked up by this mark whenever it is needed.
 # The mark travels with the copy, stays when the user renames the group, and is saved with
 # the project.
-MISSION_GROUP_PROPERTY = "smarc_qgis_mission_control/missionPlan"
+MISSION_GROUP_PROPERTY = "smarc_qgis_mission_control/missionGroup"
 
 # Marks a layer the plugin made for a mission, which tells it from a layer the user put in a
 # mission's group. The mark is the layer's own id, and a layer is ours only while the two
@@ -32,10 +34,28 @@ MISSION_GROUP_PROPERTY = "smarc_qgis_mission_control/missionPlan"
 # the user's. A saved project keeps layer ids, so its layers still match.
 MISSION_LAYER_PROPERTY = "smarc_qgis_mission_control/missionLayer"
 
-# Marks the group that holds the missions' groups (named SMaRCMissions when we make it).
+# Marks the group that holds the missions' groups (named SMARC_GROUP_NAME when we make it).
 # The user may rename it; looked up by name, the next load would make a second one, and
 # the renamed one would be left empty in the layer tree, which crashes QGIS on quit.
-SHARED_GROUP_PROPERTY = "smarc_qgis_mission_control/sharedGroup"
+SMARC_GROUP_PROPERTY = "smarc_qgis_mission_control/smarcGroup"
+SMARC_GROUP_NAME = "SMaRCMissions"
+
+
+def addMissionGroup(planUuid: UUID) -> QgsLayerTreeGroup:
+    """The layer group of the mission `planUuid`, made in the SMaRC group if it is missing.
+
+    The SMaRC group is made at the top of the layer tree if it is missing too.
+    """
+    group = findMissionGroup(planUuid)
+    if group is not None:
+        return group
+    smarcGroup = findSmarcGroup()
+    if smarcGroup is None:
+        smarcGroup = QgsProject.instance().layerTreeRoot().insertGroup(0, SMARC_GROUP_NAME)
+        smarcGroup.setCustomProperty(SMARC_GROUP_PROPERTY, True)
+    group = smarcGroup.insertGroup(0, f"{planUuid}")
+    group.setCustomProperty(MISSION_GROUP_PROPERTY, str(planUuid))
+    return group
 
 
 def addMissionLayer(group: QgsLayerTreeGroup, layer: QgsMapLayer) -> None:
@@ -71,10 +91,10 @@ def findMissionGroup(planUuid: UUID) -> QgsLayerTreeGroup | None:
     return groups[0] if groups else None
 
 
-def findSharedGroup() -> QgsLayerTreeGroup | None:
+def findSmarcGroup() -> QgsLayerTreeGroup | None:
     """The group that holds the missions' groups, whatever the user named it, or None."""
     for group in QgsProject.instance().layerTreeRoot().findGroups(recursive=True):
-        if group.customProperty(SHARED_GROUP_PROPERTY, False):
+        if group.customProperty(SMARC_GROUP_PROPERTY, False):
             return group
     return None
 
@@ -91,11 +111,11 @@ def _missionGroups() -> list[QgsLayerTreeGroup]:
 def _nextUserNode() -> tuple[QgsLayerTreeNode, QgsLayerTreeGroup] | None:
     """A node the user put in one of our groups, and the outermost of our groups it is in."""
     missionGroups = _missionGroups()
-    sharedGroup = findSharedGroup()
-    ourGroups = missionGroups + ([sharedGroup] if sharedGroup is not None else [])
+    smarcGroup = findSmarcGroup()
+    ourGroups = missionGroups + ([smarcGroup] if smarcGroup is not None else [])
     for group in ourGroups:
         for node in group.children():
-            if group is sharedGroup:
+            if group is smarcGroup:
                 ours = any(node is missionGroup for missionGroup in missionGroups)
             else:
                 ours = isinstance(node, QgsLayerTreeLayer) and _isMissionLayer(node)
@@ -111,7 +131,7 @@ def _nextUserNode() -> tuple[QgsLayerTreeNode, QgsLayerTreeGroup] | None:
 def _dropOurMarks(group: QgsLayerTreeGroup) -> None:
     for node in [group, *group.findGroups(recursive=True)]:
         node.removeCustomProperty(MISSION_GROUP_PROPERTY)
-        node.removeCustomProperty(SHARED_GROUP_PROPERTY)
+        node.removeCustomProperty(SMARC_GROUP_PROPERTY)
 
 
 def moveUserNodesOutOfMissionGroups() -> list[QgsLayerTreeNode]:

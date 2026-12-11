@@ -8,7 +8,7 @@ from src.domain.missionplan import MissionPlan
 from src.domain.tasks import MovePathTask
 from src.domain.waypoints import GeoPoint
 from src.mission.MissionContext import MissionContext
-from src.mission.MissionLayerBridge import MissionLayerBridge
+from src.mission.MissionLayers import SMARC_GROUP_NAME
 
 
 def _plan(name: str) -> MissionPlan:
@@ -24,7 +24,7 @@ def _load(context: MissionContext, tmp_path: Path, name: str) -> None:
 
 
 def _smarcGroup():
-    return QgsProject.instance().layerTreeRoot().findGroup(MissionLayerBridge.SMARC_GROUP_NAME)
+    return QgsProject.instance().layerTreeRoot().findGroup(SMARC_GROUP_NAME)
 
 
 def test_unloading_leaves_no_group_behind_for_qgis_to_trip_over(qgis_app, tmp_path: Path):

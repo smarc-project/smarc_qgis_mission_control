@@ -221,19 +221,19 @@ def test_a_layer_moves_out_next_to_a_mission_group_the_user_moved_into_their_gro
     assert _namesIn(survey) == ["my notes"]
 
 
-def test_a_user_group_dropped_into_the_shared_group_moves_out(iface, tmp_path: Path):
+def test_a_user_group_dropped_into_the_smarc_group_moves_out(iface, tmp_path: Path):
     context = MissionContext()
     _openMission(context, _missionFile(tmp_path))
     root = QgsProject.instance().layerTreeRoot()
     userGroup = root.addGroup("notes")
     _nextEventLoopTurn()
-    [shared] = [node for node in root.children() if node.name() == "SMaRCMissions"]
+    [smarcGroup] = [node for node in root.children() if node.name() == "SMaRCMissions"]
 
-    _dragInLayersPanel(userGroup, shared, 0)
+    _dragInLayersPanel(userGroup, smarcGroup, 0)
     _nextEventLoopTurn()
 
     assert _namesIn(root) == ["notes", "SMaRCMissions"]
-    assert len(_namesIn(shared)) == 1
+    assert len(_namesIn(smarcGroup)) == 1
     assert iface.messages == [
         'Moved "notes" out: SMaRC mission groups hold only the mission plans.']
     context.cleanup()
@@ -319,14 +319,14 @@ def test_a_pasted_copy_of_a_mission_group_moves_out_as_the_users_group(
     assert _emptyGroupNames() == []
 
 
-def test_reloading_and_closing_a_mission_after_the_user_renamed_the_shared_group(
+def test_reloading_and_closing_a_mission_after_the_user_renamed_the_smarc_group(
         iface, tmp_path: Path):
     context = MissionContext()
     path = _missionFile(tmp_path)
     context.loadMissionFromFile(path)
     root = QgsProject.instance().layerTreeRoot()
-    [shared] = root.children()
-    shared.setName("my missions")
+    [smarcGroup] = root.children()
+    smarcGroup.setName("my missions")
 
     context.loadMissionFromFile(path)
 

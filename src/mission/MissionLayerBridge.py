@@ -31,11 +31,10 @@ from ..domain.tasks import Task
 from ..domain.taskspatial import iterTaskWaypoints
 from ..domain.waypoints import Waypoint
 from .MissionLayers import (
-    MISSION_GROUP_PROPERTY,
-    SHARED_GROUP_PROPERTY,
+    addMissionGroup,
     addMissionLayer,
     findMissionGroup,
-    findSharedGroup,
+    findSmarcGroup,
     missionLayerIds,
 )
 from .MissionTracks import MissionTracks
@@ -71,7 +70,6 @@ class MissionLayerBridge(QObject):
         CUSTOM_EDIT_COMMAND = 'custom-edit-command'
         REPLAYING_QGIS_COMMAND = 'replaying-qgis-command'
 
-    SMARC_GROUP_NAME = 'SMaRCMissions'
     # TODO: centralized place for these
     COLOR_SELECTED_TASK = QColor("#D81B60")
     COLOR_INACTIVE = QColor("#666666")
@@ -108,21 +106,9 @@ class MissionLayerBridge(QObject):
         )
 
     def _setupLayerGroup(self, planUuid: UUID) -> QgsLayerTreeGroup:
-        qgs = QgsProject.instance()
-        sharedGroup = findSharedGroup()
-        if sharedGroup is None:
-            sharedGroup = qgs.layerTreeRoot().insertGroup(0, self.SMARC_GROUP_NAME)
-            sharedGroup.setCustomProperty(SHARED_GROUP_PROPERTY, True)
-
-        # Find or create group for this mission plan
-        layerGroup = findMissionGroup(planUuid)
-        if layerGroup is None:
-            layerGroup = sharedGroup.insertGroup(0, f"{planUuid}")
-            layerGroup.setCustomProperty(MISSION_GROUP_PROPERTY, str(planUuid))
-        else:
-            # Our layers from an opened project or an earlier load of this mission
-            qgs.removeMapLayers(missionLayerIds(layerGroup))
-
+        layerGroup = addMissionGroup(planUuid)
+        # Our layers from an opened project or an earlier load of this mission
+        QgsProject.instance().removeMapLayers(missionLayerIds(layerGroup))
         return layerGroup
 
     def _createActiveRenderer(self) -> QgsFeatureRenderer:
@@ -491,11 +477,11 @@ class MissionLayerBridge(QObject):
         else:
             qgs.removeMapLayer(layerId)
 
-        sharedGroup = findSharedGroup()
+        smarcGroup = findSmarcGroup()
         if layerGroup is not None:
             layerGroup.parent().removeChildNode(layerGroup)
-        # The last mission takes the shared group with it, also when the user dragged its
+        # The last mission takes the SMaRC group with it, also when the user dragged its
         # group out of it. A group left in the layer tree is removed during QGIS's own
         # teardown, after its layer panel is gone, and that crashes QGIS on quit.
-        if sharedGroup is not None and not sharedGroup.children():
-            sharedGroup.parent().removeChildNode(sharedGroup)
+        if smarcGroup is not None and not smarcGroup.children():
+            smarcGroup.parent().removeChildNode(smarcGroup)
