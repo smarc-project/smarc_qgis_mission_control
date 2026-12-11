@@ -126,7 +126,7 @@ def test_a_layer_dropped_into_a_mission_group_moves_out_with_a_note(iface, tmp_p
     assert _namesIn(root) == ["my notes", "SMaRCMissions"]
     assert QgsProject.instance().mapLayer(userLayer.id()) is userLayer
     assert iface.messages == [
-        'Moved "my notes" out of the mission\'s group. Mission groups hold only the plan.']
+        'Moved "my notes" out: a mission\'s group holds only the plan.']
     assert iface.activeLayer() is userLayer
     context.cleanup()
 
@@ -235,7 +235,7 @@ def test_a_user_group_dropped_into_the_shared_group_moves_out(iface, tmp_path: P
     assert _namesIn(root) == ["notes", "SMaRCMissions"]
     assert len(_namesIn(shared)) == 1
     assert iface.messages == [
-        'Moved "notes" out of the mission\'s group. Mission groups hold only the plan.']
+        'Moved "notes" out: a mission\'s group holds only the plan.']
     context.cleanup()
 
 
