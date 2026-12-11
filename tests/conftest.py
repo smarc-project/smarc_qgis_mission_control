@@ -36,6 +36,9 @@ class _Iface:
     def setActiveLayer(self, layer) -> bool:
         return True
 
+    def activeLayer(self):
+        return None
+
 
 # Plugin modules bind `from qgis.utils import iface` at import time, which is
 # during test collection. The canvas has to exist before that import.
