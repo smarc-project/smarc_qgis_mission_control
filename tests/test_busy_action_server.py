@@ -422,6 +422,20 @@ def test_a_task_status_row_reads_like_a_status_row(panel) -> None:
     assert task.status == "paused"
 
 
+def test_a_running_reply_accepts_the_signal_it_names_in_com_uuid(panel) -> None:
+    refusals = QSignalSpy(panel.mqtt.commandRefused)
+    panel.mqtt.publishTaskSignal(SAM, RUNNING, "$abort", "the abort")
+    [signal] = panel.client.commands("signal-task")
+    # A WARA-PS 1.1.2 accepted signal has no response-to.
+    panel.receive("exec/response", json.dumps({
+        "com-uuid": signal["com-uuid"], "task-uuid": str(RUNNING), "response": "running",
+    }).encode())
+    # Answered, so a late refusal of it is not shown.
+    panel.receive("exec/response", _reply(signal["com-uuid"], "failed"))
+
+    assert len(refusals) == 0
+
+
 def test_only_plan_and_task_signal_refusals_are_awaited_and_a_silent_vehicle_forgets_them(panel):
     refusals = QSignalSpy(panel.mqtt.commandRefused)
     panel.mqtt.publishAbortMissionSignal(SAM)

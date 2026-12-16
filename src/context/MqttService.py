@@ -319,8 +319,9 @@ class MqttService(QObject):
                 # One of its tasks finishing leaves the plan running; no task-uuid is the plan.
                 if response == 'finished' and data.get('task-uuid') in (None, plan.tstUuid):
                     del plans[comUuid]
-            # Whatever other command of ours it answers was not refused either.
-            awaiting.pop(data.get('response-to'), None)
+            # Whatever other command of ours it answers was not refused either. An
+            # accepted signal names itself in com-uuid and has no response-to.
+            awaiting.pop(data.get('response-to', data.get('com-uuid')), None)
             return
         comUuid = data.get('response-to')
         words = awaiting.pop(comUuid, None)
