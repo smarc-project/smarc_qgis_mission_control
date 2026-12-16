@@ -22,6 +22,7 @@ from qgis.core import (  #QgsTextBackgroundSettings,
     QgsVectorLayerSimpleLabeling,
 )
 
+from qgis.PyQt import sip
 from qgis.PyQt.QtCore import QObject, QVariant, pyqtSignal, pyqtSlot  #, QSizeF
 from qgis.PyQt.QtGui import QColor
 
@@ -480,13 +481,17 @@ class MissionLayerBridge(QObject):
         else:
             qgs.removeMapLayer(layerId)
 
-        for layer in (self.tracks._layer, self.areas.layer):
-            try:
-                layerId = layer.id()
-            except RuntimeError:
-                # Layer may have been removed externally, e.g. during QGIS shutdown
-                continue
+        try:
+            layerId = self.tracks._layer.id()
+        except RuntimeError:
+            # Layer may have been removed externally, e.g. during QGIS shutdown
+            pass
+        else:
             qgs.removeMapLayer(layerId)
+
+        # Deleted already by QGIS shutdown or Project > New or Open
+        if not sip.isdeleted(self.areas.layer):
+            qgs.removeMapLayer(self.areas.layer.id())
 
         smarcGroup = findSmarcGroup()
         if layerGroup is not None:
