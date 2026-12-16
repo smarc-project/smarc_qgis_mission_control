@@ -134,21 +134,19 @@ class FleetMapManager(QObject):
         self._removedRenderer = None
         self._removedFeatures = {}
 
-        qgs = QgsProject.instance()
         # Not the user's work: putting it back must not make QGIS ask to save.
-        wasDirty = qgs.isDirty()
-        self._setupWaypointLayer()
-        self._waypointLayer.setRenderer(renderer)
-        provider = self._waypointLayer.dataProvider()
-        # Each track goes back as it was, so it still matches its track line.
-        for vehicle in self._vehicles.values():
-            _, added = provider.addFeatures([features[fid] for fid in vehicle.fids])
-            vehicle.fids = deque(f.id() for f in added)
-        # Each vehicle's latest position, if it moved while the layer was gone, draws now.
-        for vehicleTopic in self._vehicles:
-            self.onVehicleUpdated(vehicleTopic)
-        self._waypointLayer.triggerRepaint()
-        qgs.setDirty(wasDirty)
+        with keepProjectDirtyFlag():
+            self._setupWaypointLayer()
+            self._waypointLayer.setRenderer(renderer)
+            provider = self._waypointLayer.dataProvider()
+            # Each track goes back as it was, so it still matches its track line.
+            for vehicle in self._vehicles.values():
+                _, added = provider.addFeatures([features[fid] for fid in vehicle.fids])
+                vehicle.fids = deque(f.id() for f in added)
+            # Each vehicle's latest position, if it moved while the layer was gone, draws now.
+            for vehicleTopic in self._vehicles:
+                self.onVehicleUpdated(vehicleTopic)
+            self._waypointLayer.triggerRepaint()
 
     @pyqtSlot()
     def _setupWaypointLayer(self):
