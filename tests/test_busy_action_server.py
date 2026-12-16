@@ -286,6 +286,16 @@ def test_a_server_busy_again_after_the_abort_drops_the_plan(panel):
     assert "sam1: plan dropped, move-to busy again" in panel.widget.ui.vehiclesSelectedLabel.text()
 
 
+def test_a_task_status_row_reads_like_a_status_row(panel) -> None:
+    # WARA-PS 1.1.2 officers name the row's status task-status.
+    specRow = {key: value for key, value in GO_TO_DOCK.items() if key != "status"}
+    events = QSignalSpy(panel.mqtt.vehicleTaskStateEvent)
+    panel.receive("tst_execution_info", _executionInfo([specRow | {"task-status": "paused"}]))
+    [[event]] = events
+    [task] = event.tasksExecuting
+    assert task.status == "paused"
+
+
 def test_only_plan_and_task_signal_refusals_are_awaited_and_a_silent_vehicle_forgets_them(panel):
     refusals = QSignalSpy(panel.mqtt.commandRefused)
     panel.mqtt.publishAbortMissionSignal(SAM)
