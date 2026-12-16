@@ -27,6 +27,7 @@ from qgis.PyQt.QtCore import QObject, QTimer, QVariant, pyqtSlot
 from qgis.PyQt.QtGui import QColor
 
 from ..domain.mapobjects import MapObject, MapObjectShape, parseMapObject
+from ..projectdirty import keepProjectDirtyFlag
 from .FleetMapManager import VEHICLE_PROPERTY, FleetMapManager
 
 # Red is kept for no-go zones; a message's own `color` still wins.
@@ -207,23 +208,22 @@ class MapObjectLayers(QObject):
         self._drawn.clear()
         self._owners.clear()
         qgs = QgsProject.instance()
-        wasDirty = qgs.isDirty()
-        # Ours wherever they are; those the user removed, or Project > New / Exit deleted
-        # before plugins unload, are no longer in the project.
-        qgs.removeMapLayers([
-            layer.id()
-            for layer in qgs.mapLayers().values()
-            if layer.customProperty(MAP_OBJECTS_LAYER_PROPERTY) == layer.id()
-        ])
-        # A group left in the layer tree is removed during QGIS's own teardown,
-        # after its layer panel is gone, and that crashes QGIS on quit (#148).
-        # One lookup is not enough. findGroups lists a parent before a group the
-        # user dragged into it, and releasing the parent deletes that child. The
-        # clone just inserted is still marked, so look again until none are left.
-        while (groups := self._markedGroups()):
-            self._releaseGroup(groups[0])
-        self._foldIdleMother()
-        qgs.setDirty(wasDirty)
+        with keepProjectDirtyFlag():
+            # Ours wherever they are; those the user removed, or Project > New / Exit deleted
+            # before plugins unload, are no longer in the project.
+            qgs.removeMapLayers([
+                layer.id()
+                for layer in qgs.mapLayers().values()
+                if layer.customProperty(MAP_OBJECTS_LAYER_PROPERTY) == layer.id()
+            ])
+            # A group left in the layer tree is removed during QGIS's own teardown,
+            # after its layer panel is gone, and that crashes QGIS on quit (#148).
+            # One lookup is not enough. findGroups lists a parent before a group the
+            # user dragged into it, and releasing the parent deletes that child. The
+            # clone just inserted is still marked, so look again until none are left.
+            while (groups := self._markedGroups()):
+                self._releaseGroup(groups[0])
+            self._foldIdleMother()
 
     def _foldIdleMother(self) -> None:
         """Drop the vehicle group once it holds no vehicles and no map objects.
@@ -287,11 +287,10 @@ class MapObjectLayers(QObject):
         if not legacy:
             return
         qgs = QgsProject.instance()
-        wasDirty = qgs.isDirty()
-        for group in legacy:
-            qgs.removeMapLayers(self._ourLayerIds(group))
-            self._releaseGroup(group)
-        qgs.setDirty(wasDirty)
+        with keepProjectDirtyFlag():
+            for group in legacy:
+                qgs.removeMapLayers(self._ourLayerIds(group))
+                self._releaseGroup(group)
 
     def _isMarkedGroup(self, group: QgsLayerTreeGroup) -> bool:
         mark = group.customProperty(MAP_OBJECTS_GROUP_PROPERTY, None)
@@ -324,17 +323,16 @@ class MapObjectLayers(QObject):
         layers = self._owners.pop(mark, {})
         group = self._findGroup(mark)
         qgs = QgsProject.instance()
-        wasDirty = qgs.isDirty()
-        layerIds = [
-            layer.id() for layer in layers.values() if not sip.isdeleted(layer)
-        ]
-        if group is not None:
-            layerIds.extend(self._ourLayerIds(group))
-        if layerIds:
-            qgs.removeMapLayers(list(dict.fromkeys(layerIds)))
-        if group is not None and not sip.isdeleted(group):
-            self._releaseGroup(group)
-        qgs.setDirty(wasDirty)
+        with keepProjectDirtyFlag():
+            layerIds = [
+                layer.id() for layer in layers.values() if not sip.isdeleted(layer)
+            ]
+            if group is not None:
+                layerIds.extend(self._ourLayerIds(group))
+            if layerIds:
+                qgs.removeMapLayers(list(dict.fromkeys(layerIds)))
+            if group is not None and not sip.isdeleted(group):
+                self._releaseGroup(group)
 
     def _geometryOf(self, mapObject: MapObject) -> QgsGeometry:
         points = [QgsPointXY(lon, lat) for lat, lon in mapObject.latLons]
@@ -434,24 +432,23 @@ class MapObjectLayers(QObject):
         qgs = QgsProject.instance()
         # Live map objects are not the user's work: adding their layers must not
         # make QGIS ask to save an otherwise untouched project on quit.
-        wasDirty = qgs.isDirty()
-        group = self._hostFor(mark).addGroup(self._labelFor(mark))
-        group.setCustomProperty(MAP_OBJECTS_GROUP_PROPERTY, mark)
-        # Hidden when the live view has unchecked a vehicle of this name. Unassigned
-        # is in that set only when a vehicle is itself named Unassigned.
-        group.setItemVisibilityChecked(mark not in self._hiddenAgents)
+        with keepProjectDirtyFlag():
+            group = self._hostFor(mark).addGroup(self._labelFor(mark))
+            group.setCustomProperty(MAP_OBJECTS_GROUP_PROPERTY, mark)
+            # Hidden when the live view has unchecked a vehicle of this name. Unassigned
+            # is in that set only when a vehicle is itself named Unassigned.
+            group.setItemVisibilityChecked(mark not in self._hiddenAgents)
 
-        pointLayer = self._addLayer(group, 'Point', self.POINT_LAYER_NAME, self._pointSymbol())
-        pathLayer = self._addLayer(group, 'LineString', self.PATH_LAYER_NAME, self._pathSymbol())
-        areaLayer = self._addLayer(group, 'Polygon', self.AREA_LAYER_NAME, self._areaSymbol())
-        self._owners[mark] = {
-            MapObjectShape.POINT: pointLayer,
-            MapObjectShape.PATH: pathLayer,
-            MapObjectShape.POLYGON: areaLayer,
-            # A circle is drawn as a polygon, and WARA-PS sends both on the same -A topic.
-            MapObjectShape.CIRCLE: areaLayer,
-        }
-        qgs.setDirty(wasDirty)
+            pointLayer = self._addLayer(group, 'Point', self.POINT_LAYER_NAME, self._pointSymbol())
+            pathLayer = self._addLayer(group, 'LineString', self.PATH_LAYER_NAME, self._pathSymbol())
+            areaLayer = self._addLayer(group, 'Polygon', self.AREA_LAYER_NAME, self._areaSymbol())
+            self._owners[mark] = {
+                MapObjectShape.POINT: pointLayer,
+                MapObjectShape.PATH: pathLayer,
+                MapObjectShape.POLYGON: areaLayer,
+                # A circle is drawn as a polygon, and WARA-PS sends both on the same -A topic.
+                MapObjectShape.CIRCLE: areaLayer,
+            }
 
     def _addLayer(
         self,

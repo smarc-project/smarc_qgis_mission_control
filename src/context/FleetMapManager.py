@@ -25,6 +25,7 @@ from qgis.PyQt import sip
 from qgis.PyQt.QtCore import QObject, QVariant, pyqtSignal, pyqtSlot
 from qgis.PyQt.QtGui import QColor
 
+from ..projectdirty import keepProjectDirtyFlag
 from .FleetState import FleetState, VehicleState
 
 # The mother group. A legend category of one layer cannot hold child layers,
@@ -133,10 +134,9 @@ class FleetMapManager(QObject):
         if found is not None:
             return found
         qgs = QgsProject.instance()
-        wasDirty = qgs.isDirty()
-        group = qgs.layerTreeRoot().insertGroup(0, cls.LAYER_NAME)
-        group.setCustomProperty(MOTHER_PROPERTY, True)
-        qgs.setDirty(wasDirty)
+        with keepProjectDirtyFlag():
+            group = qgs.layerTreeRoot().insertGroup(0, cls.LAYER_NAME)
+            group.setCustomProperty(MOTHER_PROPERTY, True)
         return group
 
     @classmethod
@@ -179,16 +179,15 @@ class FleetMapManager(QObject):
         group with the same mark. User layers are hoisted out. `_vehicles` stays.
         """
         qgs = QgsProject.instance()
-        wasDirty = qgs.isDirty()
-        qgs.removeMapLayers([
-            layer.id()
-            for layer in list(qgs.mapLayers().values())
-            if layer.customProperty(FLEET_LAYER_PROPERTY) == layer.id()
-        ])
-        mother = self.findMother()
-        if mother is not None and not sip.isdeleted(mother):
-            self._dropMother(mother)
-        qgs.setDirty(wasDirty)
+        with keepProjectDirtyFlag():
+            qgs.removeMapLayers([
+                layer.id()
+                for layer in list(qgs.mapLayers().values())
+                if layer.customProperty(FLEET_LAYER_PROPERTY) == layer.id()
+            ])
+            mother = self.findMother()
+            if mother is not None and not sip.isdeleted(mother):
+                self._dropMother(mother)
 
     def _rebuildLiveGroups(self) -> None:
         """The groups were just removed. Make them again for vehicles already known."""
@@ -271,53 +270,52 @@ class FleetMapManager(QObject):
 
     def _addVehicleLayers(self, topic: str, color: QColor) -> VehicleMapObject:
         qgs = QgsProject.instance()
-        wasDirty = qgs.isDirty()
-        mother = self.ensureMother()
-        # Above any map-object group already in the mother, so the marker draws on top.
-        group = mother.insertGroup(0, self.vehicleGroupName(topic))
-        group.setCustomProperty(VEHICLE_PROPERTY, topic)
-        group.setExpanded(True)
+        with keepProjectDirtyFlag():
+            mother = self.ensureMother()
+            # Above any map-object group already in the mother, so the marker draws on top.
+            group = mother.insertGroup(0, self.vehicleGroupName(topic))
+            group.setCustomProperty(VEHICLE_PROPERTY, topic)
+            group.setExpanded(True)
 
-        position = self._makeLayer('point?crs=epsg:4326', POSITION_LAYER_NAME)
-        position.dataProvider().addAttributes([
-            QgsField('vehicle-name', QVariant.String),
-            QgsField('heading', QVariant.Double),
-            QgsField('course', QVariant.Double),
-            QgsField('depth', QVariant.Double),
-            QgsField('altitude', QVariant.Double),
-            QgsField('speed', QVariant.Double),
-            QgsField('roll', QVariant.Double),
-            QgsField('pitch', QVariant.Double),
-        ])
-        position.updateFields()
-        position.setMapTipTemplate(
-            '<b>Vehicle:</b> [% array_last(string_to_array("vehicle-name", \'/\')) %]<br>'
-            '<b>Heading:</b> [% round("heading", 2) %]°<br>'
-            '<b>Course:</b> [% round("course", 2) %]°<br>'
-            '<b>Depth:</b> [% round("depth", 2) %] m<br>'
-            '<b>Altitude:</b> [% round("altitude", 2) %] m<br>'
-            '<b>Speed:</b> [% round("speed", 2) %] m/s<br>'
-            '<b>Roll:</b> [% round("roll", 2) %]°<br>'
-            '<b>Pitch:</b> [% round("pitch", 2) %]°'
-        )
-        position.setRenderer(QgsSingleSymbolRenderer(self._positionSymbol(topic, color)))
-        flags = position.flags()
-        flags &= ~position.LayerFlag.Removable
-        position.setFlags(flags)
+            position = self._makeLayer('point?crs=epsg:4326', POSITION_LAYER_NAME)
+            position.dataProvider().addAttributes([
+                QgsField('vehicle-name', QVariant.String),
+                QgsField('heading', QVariant.Double),
+                QgsField('course', QVariant.Double),
+                QgsField('depth', QVariant.Double),
+                QgsField('altitude', QVariant.Double),
+                QgsField('speed', QVariant.Double),
+                QgsField('roll', QVariant.Double),
+                QgsField('pitch', QVariant.Double),
+            ])
+            position.updateFields()
+            position.setMapTipTemplate(
+                '<b>Vehicle:</b> [% array_last(string_to_array("vehicle-name", \'/\')) %]<br>'
+                '<b>Heading:</b> [% round("heading", 2) %]°<br>'
+                '<b>Course:</b> [% round("course", 2) %]°<br>'
+                '<b>Depth:</b> [% round("depth", 2) %] m<br>'
+                '<b>Altitude:</b> [% round("altitude", 2) %] m<br>'
+                '<b>Speed:</b> [% round("speed", 2) %] m/s<br>'
+                '<b>Roll:</b> [% round("roll", 2) %]°<br>'
+                '<b>Pitch:</b> [% round("pitch", 2) %]°'
+            )
+            position.setRenderer(QgsSingleSymbolRenderer(self._positionSymbol(topic, color)))
+            flags = position.flags()
+            flags &= ~position.LayerFlag.Removable
+            position.setFlags(flags)
 
-        track = self._makeLayer('linestring?crs=epsg:4326', TRACK_LAYER_NAME)
-        track.setRenderer(QgsSingleSymbolRenderer(self._trackSymbol()))
-        # Deleting the track must not stop the marker. Both layers stay with the group.
-        trackFlags = track.flags()
-        trackFlags &= ~track.LayerFlag.Removable
-        track.setFlags(trackFlags)
+            track = self._makeLayer('linestring?crs=epsg:4326', TRACK_LAYER_NAME)
+            track.setRenderer(QgsSingleSymbolRenderer(self._trackSymbol()))
+            # Deleting the track must not stop the marker. Both layers stay with the group.
+            trackFlags = track.flags()
+            trackFlags &= ~track.LayerFlag.Removable
+            track.setFlags(trackFlags)
 
-        # Position first, so it draws above the track. Map objects are added later, below both.
-        qgs.addMapLayer(position, False)
-        qgs.addMapLayer(track, False)
-        group.addLayer(position)
-        group.addLayer(track)
-        qgs.setDirty(wasDirty)
+            # Position first, so it draws above the track. Map objects are added later, below both.
+            qgs.addMapLayer(position, False)
+            qgs.addMapLayer(track, False)
+            group.addLayer(position)
+            group.addLayer(track)
         return VehicleMapObject(topic, position, track)
 
     def _vehicleGroup(self, topic: str) -> QgsLayerTreeGroup | None:
@@ -367,7 +365,8 @@ class FleetMapManager(QObject):
         if group is not None and not sip.isdeleted(group):
             parent = group.parent()
             if parent is not None:
-                parent.removeChildNode(group)
+                with keepProjectDirtyFlag():
+                    parent.removeChildNode(group)
         state = self._fleetState.vehicleState(topic)
         color = state.mapColor if state is not None else QColor(127, 127, 127)
         fresh = self._addVehicleLayers(topic, color)
@@ -463,7 +462,8 @@ class FleetMapManager(QObject):
     def onShowOnMapChanged(self, vehicleTopic: str, shown: bool) -> None:
         group = self._vehicleGroup(vehicleTopic)
         if group is not None:
-            group.setItemVisibilityChecked(shown)
+            with keepProjectDirtyFlag():
+                group.setItemVisibilityChecked(shown)
 
     @pyqtSlot(str, QColor)
     def onMapColorChanged(self, vehicleTopic: str, color: QColor) -> None:
@@ -473,9 +473,10 @@ class FleetMapManager(QObject):
         state = self._fleetState.vehicleState(vehicleTopic)
         if state is not None:
             state.mapColor = color
-        vehicle.positionLayer.setRenderer(
-            QgsSingleSymbolRenderer(self._positionSymbol(vehicleTopic, color))
-        )
+        with keepProjectDirtyFlag():
+            vehicle.positionLayer.setRenderer(
+                QgsSingleSymbolRenderer(self._positionSymbol(vehicleTopic, color))
+            )
         vehicle.positionLayer.triggerRepaint()
 
     @pyqtSlot(str)
