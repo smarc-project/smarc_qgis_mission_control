@@ -22,6 +22,7 @@ from qgis.core import (  #QgsTextBackgroundSettings,
     QgsVectorLayerSimpleLabeling,
 )
 
+from qgis.PyQt import sip
 from qgis.PyQt.QtCore import QObject, QVariant, pyqtSignal, pyqtSlot  #, QSizeF
 from qgis.PyQt.QtGui import QColor
 
@@ -78,6 +79,9 @@ class MissionLayerBridge(QObject):
     waypointMoved = pyqtSignal(UUID, QgsPointXY)
     waypointAdded = pyqtSignal(UUID, UUID, QgsPointXY)
     waypointDeleted = pyqtSignal(UUID)
+    # QGIS is about to delete the waypoint layer, with its edit mode and undo steps.
+    # The mission closes. The layers are not drawn again into the new project.
+    beforeWaypointLayerDeleted = pyqtSignal()
 
     _fidToWaypointUuid: dict[int, UUID]
     _waypointUuidToFid: dict[UUID, int]
@@ -243,6 +247,7 @@ class MissionLayerBridge(QObject):
         #TODO auto-select/highlight newly created layer
 
         # Register layer callbacks
+        self.waypointLayer.willBeDeleted.connect(self.beforeWaypointLayerDeleted)
         self.waypointLayer.featureAdded.connect(self.onFeatureAdded)
         self.waypointLayer.featureDeleted.connect(self.onFeatureDeleted)
         self.waypointLayer.geometryChanged.connect(self.onGeometryChanged)
@@ -461,21 +466,14 @@ class MissionLayerBridge(QObject):
         # unload, or after the user removed the group.
         layerGroup = findMissionGroup(self._planUuid)
 
-        try:
-            layerId = self.waypointLayer.id()
-        except RuntimeError:
-            # Layer may have been removed externally, e.g. during QGIS shutdown
-            pass
-        else:
-            qgs.removeMapLayer(layerId)
+        if not sip.isdeleted(self.waypointLayer):
+            # Unloading is not the user losing the layer: no edit-mode change.
+            self.waypointLayer.willBeDeleted.disconnect(self.beforeWaypointLayerDeleted)
+            qgs.removeMapLayer(self.waypointLayer.id())
 
-        try:
-            layerId = self.tracks._layer.id()
-        except RuntimeError:
-            # Layer may have been removed externally, e.g. during QGIS shutdown
-            pass
-        else:
-            qgs.removeMapLayer(layerId)
+        # Deleted already by QGIS shutdown or Project > New or Open
+        if not sip.isdeleted(self.tracks._layer):
+            qgs.removeMapLayer(self.tracks._layer.id())
 
         smarcGroup = findSmarcGroup()
         if layerGroup is not None:
