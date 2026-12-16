@@ -186,7 +186,7 @@ class MissionContext(QObject):
                 continue
             active = otherUuid == planUuid
             otherDoc.layerBridge.setActive(active)
-            otherDoc.layerBridge.tracks.setActive(active)
+            otherDoc.layerBridge.tracks.setActive(otherUuid == planUuid)
 
         self.activeMissionChanged.emit(doc)
 
