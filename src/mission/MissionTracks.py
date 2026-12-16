@@ -44,9 +44,12 @@ __all__ = ["MissionTracks"]
 # there, so the label showed a box next to the metres.
 LEFT_DIRECTION_SYMBOL = "\u2190"
 RIGHT_DIRECTION_SYMBOL = "\u2192"
+# Drawn instead when no font below has the arrows, so a mission still opens.
+LEFT_FALLBACK_SYMBOL = "<"
+RIGHT_FALLBACK_SYMBOL = ">"
 # The label and the arrow are one font, so the face has to contain the arrows.
-# Ubuntu, the usual interface font here, does not.
-_ARROW_FONT_FAMILIES = ("DejaVu Sans", "Liberation Sans", "Cantarell")
+# Ubuntu, the usual interface font here, does not. The last two are Windows' and macOS's.
+_ARROW_FONT_FAMILIES = ("DejaVu Sans", "Liberation Sans", "Cantarell", "Arial", "Segoe UI")
 
 
 def _fontHasArrows(font: QFont, family: str) -> bool:
@@ -62,13 +65,13 @@ def _fontHasArrows(font: QFont, family: str) -> bool:
     return True
 
 
-def _directionFont(size: int) -> QFont:
+def _directionMarks(size: int) -> tuple[QFont, str, str]:
+    """The label font and its left and right marks: ← and → if a font here has them."""
     for family in _ARROW_FONT_FAMILIES:
         font = QFont(family, size)
         if _fontHasArrows(font, family):
-            return font
-    tried = ", ".join(_ARROW_FONT_FAMILIES)
-    raise RuntimeError(f"Track length labels need a font with ← and →. None of {tried} has them.")
+            return font, LEFT_DIRECTION_SYMBOL, RIGHT_DIRECTION_SYMBOL
+    return QFont(), LEFT_FALLBACK_SYMBOL, RIGHT_FALLBACK_SYMBOL
 
 
 class MissionTracks(QObject):
@@ -241,8 +244,9 @@ class MissionTracks(QObject):
         bg.setSize(QSizeF(current_bg_size.width() + 0.5, current_bg_size.height()))
         
         # Distance labels
+        font, leftMark, rightMark = _directionMarks(11)
         fmt = QgsTextFormat()
-        fmt.setFont(_directionFont(11))
+        fmt.setFont(font)
         fmt.setSize(11)
         fmt.setBackground(bg) # Apply background to format
 
@@ -257,8 +261,8 @@ class MissionTracks(QObject):
         settings.dist = 2.0
 
         settings.addDirectionSymbol = True
-        settings.leftDirectionSymbol = LEFT_DIRECTION_SYMBOL
-        settings.rightDirectionSymbol = RIGHT_DIRECTION_SYMBOL
+        settings.leftDirectionSymbol = leftMark
+        settings.rightDirectionSymbol = rightMark
         settings.placeDirectionSymbol = QgsPalLayerSettings.SymbolLeftRight
         settings.reverseDirectionSymbol = False
 
