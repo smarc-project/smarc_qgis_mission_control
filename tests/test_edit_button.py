@@ -7,8 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 from qgis.core import QgsApplication, QgsProject
+from qgis.gui import QgsMessageBar
 
 import src.context.FleetMapManager as fleet_map_module
+import src.ui.widgets.MissionControlDockWidget as dock_module
 from src.context.FleetContext import FleetContext
 from src.domain.missionplan import GroupKind, MissionPlan
 from src.mission.MissionContext import MissionContext
@@ -40,6 +42,9 @@ def dock(
         mainWindow=lambda: SimpleNamespace(isVisible=lambda: False),
         initializationCompleted=SimpleNamespace(connect=lambda slot: None),
     ))
+    # The dock shows vehicle health on QGIS's message bar.
+    bar = QgsMessageBar()
+    monkeypatch.setattr(dock_module, "iface", SimpleNamespace(messageBar=lambda: bar))
     dock = MissionControlDockWidget(missionContext, FleetContext())
     missionContext.loadMissionFromFile(_writeMission(tmp_path, "first"))
     missionContext.loadMissionFromFile(_writeMission(tmp_path, "second"))
