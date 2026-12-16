@@ -12,7 +12,6 @@ from qgis.core import (
     QgsLayerTreeGroup,
     QgsLinePatternFillSymbolLayer,
     QgsPointXY,
-    QgsProject,
     QgsProperty,
     QgsRuleBasedRenderer,
     QgsSimpleFillSymbolLayer,
