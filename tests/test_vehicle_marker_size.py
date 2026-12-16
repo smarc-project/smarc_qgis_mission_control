@@ -6,7 +6,7 @@ from qgis.core import (
     QgsProject,
     QgsRectangle,
     QgsRenderContext,
-    QgsSymbolLayer,
+    QgsVectorLayer,
 )
 from qgis.PyQt.QtCore import QSize
 from qgis.PyQt.QtGui import QColor, QImage
@@ -14,8 +14,8 @@ from qgis.PyQt.QtGui import QColor, QImage
 # The marker SVGs live in the plugin's Qt resources.
 import src.ui.generated.resources_rc  # noqa: F401
 from src.context.FleetMapManager import (
-    TRACK_POINT_MAX_SIZE_MM,
-    TRACK_POINT_MIN_SIZE_MM,
+    POSITION_LAYER_NAME,
+    TRACK_LAYER_NAME,
     VEHICLE_MARKER_MAX_SIZE_MM,
     VEHICLE_MARKER_MIN_SIZE_MM,
 )
@@ -39,11 +39,17 @@ WEB_MERCATOR = QgsCoordinateReferenceSystem("EPSG:3857")
 WHITE = QColor("white").rgb()
 
 
+def _layer(name: str) -> QgsVectorLayer:
+    """SAM's own layer of that name. SAM is the only vehicle in these tests."""
+    [layer] = QgsProject.instance().mapLayersByName(name)
+    return layer
+
+
 def _mapSettings(mapWidth: float) -> QgsMapSettings:
-    """The live layer on a square map `mapWidth` mercator meters wide, centred on SAM."""
-    [layer] = QgsProject.instance().mapLayersByName("SMaRCVehiclePositionLayer")
+    """SAM's marker and track on a square map `mapWidth` mercator meters wide, centred on SAM."""
+    layer = _layer(POSITION_LAYER_NAME)
     settings = QgsMapSettings()
-    settings.setLayers([layer])
+    settings.setLayers([layer, _layer(TRACK_LAYER_NAME)])
     settings.setDestinationCrs(WEB_MERCATOR)
     settings.setOutputSize(QSize(CANVAS_PX, CANVAS_PX))
     settings.setOutputDpi(DPI)
@@ -77,34 +83,26 @@ def _rowWidthsPx(image: QImage) -> list[int]:
 
 
 def _sizesPx(mapWidth: float) -> tuple[float, float]:
-    """The size QGIS gives SAM's marker and its track points, in pixels."""
-    [layer] = QgsProject.instance().mapLayersByName("SMaRCVehiclePositionLayer")
-    renderer = layer.renderer()
-    # Hold the category list: each symbol belongs to its (copied) category.
-    categories = renderer.categories()
-    symbol = categories[renderer.categoryIndexForLabel(SAM)].symbol()
-    settings = _mapSettings(mapWidth)
-    context = QgsRenderContext.fromMapSettings(settings)
-
-    def toPx(symbolLayer: QgsSymbolLayer) -> float:
-        return context.convertToPainterUnits(
-            symbolLayer.size(),
-            symbolLayer.sizeUnit(),
-            symbolLayer.sizeMapUnitScale(),
-        )
-
-    marker, trackPoint = symbol.symbolLayer(0), symbol.symbolLayer(1)
-    return toPx(marker), toPx(trackPoint)
+    """The size QGIS gives SAM's marker and the width of its track line, in pixels."""
+    context = QgsRenderContext.fromMapSettings(_mapSettings(mapWidth))
+    marker = _layer(POSITION_LAYER_NAME).renderer().symbol().symbolLayer(0)
+    track = _layer(TRACK_LAYER_NAME).renderer().symbol().symbolLayer(0)
+    markerPx = context.convertToPainterUnits(
+        marker.size(),
+        marker.sizeUnit(),
+        marker.sizeMapUnitScale(),
+    )
+    trackPx = context.convertToPainterUnits(track.width(), track.widthUnit(), track.widthMapUnitScale())
+    return markerPx, trackPx
 
 
 def test_vehicle_marker_stays_visible_zoomed_out(fleet):
     states, _ = fleet
     states.move(SAM, 0.0, 59.0)
 
-    markerPx, trackPointPx = _sizesPx(ZOOMED_OUT)
+    markerPx, _ = _sizesPx(ZOOMED_OUT)
     # A few meters of vehicle is far under a pixel here; the minimum holds it.
     assert abs(markerPx - VEHICLE_MARKER_MIN_SIZE_MM * PX_PER_MM) <= STROKE_PX
-    assert abs(trackPointPx - TRACK_POINT_MIN_SIZE_MM * PX_PER_MM) <= STROKE_PX
     # And it is drawn. The SVG's own margin makes it a little narrower than its size.
     assert 0 < max(_rowWidthsPx(_render(ZOOMED_OUT))) <= markerPx + STROKE_PX
 
@@ -113,10 +111,9 @@ def test_vehicle_marker_does_not_fill_the_map_zoomed_in(fleet):
     states, _ = fleet
     states.move(SAM, 0.0, 59.0)
 
-    markerPx, trackPointPx = _sizesPx(ZOOMED_IN)
+    markerPx, _ = _sizesPx(ZOOMED_IN)
     # In meters alone SAM would be most of the 400 px map wide.
     assert abs(markerPx - VEHICLE_MARKER_MAX_SIZE_MM * PX_PER_MM) <= STROKE_PX
-    assert abs(trackPointPx - TRACK_POINT_MAX_SIZE_MM * PX_PER_MM) <= STROKE_PX
     assert max(_rowWidthsPx(_render(ZOOMED_IN))) <= markerPx + STROKE_PX
 
 
@@ -125,10 +122,10 @@ def test_a_long_track_stays_narrower_than_the_marker_zoomed_out(fleet):
     for i in range(LONG_TRACK_POINTS, -1, -1):
         states.move(SAM, 0.0, 59.0 - i * LONG_TRACK_SPACING / METERS_PER_DEGREE_LAT)
 
-    _, trackPointPx = _sizesPx(ZOOMED_OUT)
+    _, trackPx = _sizesPx(ZOOMED_OUT)
     rows = _rowWidthsPx(_render(ZOOMED_OUT))
     # The track runs south of the marker, which sits at the top of the drawing.
     trackOnly = rows[len(rows) // 2:]
-    assert max(trackOnly) <= trackPointPx + STROKE_PX
+    assert max(trackOnly) <= trackPx + STROKE_PX
     # The marker still stands out of its track instead of being buried in it.
     assert max(rows) >= 2 * max(trackOnly)
