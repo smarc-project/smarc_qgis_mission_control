@@ -49,9 +49,9 @@ class _Clock:
 
 
 def _executionInfo(executing: list[dict]) -> bytes:
-    # The officer's tst_execution_info, as waraps_officer.commands.dumps writes it.
+    # The officer's direct_execution_info, as waraps_officer.commands.dumps writes it.
     return json.dumps({
-        "name": "sam1", "rate": 1.0, "type": "TSTExecutionInfo", "stamp": 0.0,
+        "name": "sam1", "rate": 1.0, "type": "DirectExecutionInfo", "stamp": 0.0,
         "tasks-available": [
             {"name": "move-to", "signals": ["$abort"], "last_seen": 0.0,
              "ros_name": "/sam1/move_to"},
@@ -136,7 +136,7 @@ def panel(qgis_app, monkeypatch: pytest.MonkeyPatch):
         message = SimpleNamespace(topic=f"{SAM}/{subtopic}", payload=payload)
         mqtt.onMqttMessage(None, None, message)
 
-    receive("tst_execution_info", _executionInfo([GO_TO_DOCK]))
+    receive("direct_execution_info", _executionInfo([GO_TO_DOCK]))
     widget.selectAll()
     return SimpleNamespace(
         widget=widget, mqtt=mqtt, plan=plan, receive=receive, client=client,
@@ -182,7 +182,7 @@ def test_start_on_busy_server_is_refused_with_the_reason(panel):
 
 
 def test_a_task_without_a_description_is_named_a_task(panel):
-    panel.receive("tst_execution_info", _executionInfo([GO_TO_DOCK | {"description": ""}]))
+    panel.receive("direct_execution_info", _executionInfo([GO_TO_DOCK | {"description": ""}]))
     seen: list[str] = []
 
     _answerBusyDialog("Cancel", seen)
@@ -197,18 +197,18 @@ def test_override_confirms_aborts_then_starts_when_the_server_is_free(panel):
     [abort] = panel.client.commands("signal-task")
     assert (abort["signal"], abort["task-uuid"]) == ("$abort", str(RUNNING))
     # The officer still lists the task while its server cancels it.
-    panel.receive("tst_execution_info", _executionInfo([GO_TO_DOCK | {"status": "aborted"}]))
+    panel.receive("direct_execution_info", _executionInfo([GO_TO_DOCK | {"status": "aborted"}]))
     assert panel.client.commands("start-tst") == []
     assert "sam1: plan waits for move-to to stop" in panel.widget.ui.vehiclesSelectedLabel.text()
 
-    panel.receive("tst_execution_info", _executionInfo([]))
+    panel.receive("direct_execution_info", _executionInfo([]))
     [start] = panel.client.commands("start-tst")
     assert start["tst"]["tst-uuid"] == str(panel.plan.uuid)
     assert "waits" not in panel.widget.ui.vehiclesSelectedLabel.text()
 
 
 def test_free_server_starts_without_asking(panel):
-    panel.receive("tst_execution_info", _executionInfo([GO_TO_DOCK | {"task-name": "gimbal-stop"}]))
+    panel.receive("direct_execution_info", _executionInfo([GO_TO_DOCK | {"task-name": "gimbal-stop"}]))
 
     panel.widget.ui.uploadMissionPlanButton.click()
 
@@ -219,7 +219,7 @@ def test_a_plan_emptied_while_waiting_is_checked_again_and_not_sent(panel):
     _override(panel)
     panel.plan.tasks.append(TaskGroup(kind=GroupKind.SEQ, description="leg 2"))
 
-    panel.receive("tst_execution_info", _executionInfo([]))
+    panel.receive("direct_execution_info", _executionInfo([]))
 
     assert panel.client.commands("start-tst") == []
     assert '"leg 2"' in panel.warnings[-1]
@@ -233,12 +233,12 @@ def test_a_waiting_plan_is_dropped_when_the_vehicle_goes_silent(panel):
 
     assert "sam1: plan dropped, vehicle went silent" in panel.widget.ui.vehiclesSelectedLabel.text()
     # Heard again with the server free: the dropped plan must not start on its own.
-    panel.receive("tst_execution_info", _executionInfo([]))
+    panel.receive("direct_execution_info", _executionInfo([]))
     assert panel.client.commands("start-tst") == []
 
 
 def test_an_officer_refusal_shows_its_reason_naming_the_vehicle(panel):
-    panel.receive("tst_execution_info", _executionInfo([]))
+    panel.receive("direct_execution_info", _executionInfo([]))
     panel.widget.ui.uploadMissionPlanButton.click()
     panel.widget.ui.uploadMissionPlanButton.click()
     refused, accepted = panel.client.commands("start-tst")
@@ -272,7 +272,7 @@ def test_a_reply_in_either_format_shows_only_a_refusal(
     answersStart: bool,
     warnings: list[str],
 ):
-    panel.receive("tst_execution_info", _executionInfo([]))
+    panel.receive("direct_execution_info", _executionInfo([]))
     panel.widget.ui.uploadMissionPlanButton.click()
     [start] = panel.client.commands("start-tst")
 
@@ -284,7 +284,7 @@ def test_a_reply_in_either_format_shows_only_a_refusal(
 
 def _sentPlan(panel) -> tuple[str, str]:
     """Upload the plan to a free vehicle: the start-tst's com-uuid and tst-uuid."""
-    panel.receive("tst_execution_info", _executionInfo([]))
+    panel.receive("direct_execution_info", _executionInfo([]))
     panel.widget.ui.uploadMissionPlanButton.click()
     [start] = panel.client.commands("start-tst")
     return start["com-uuid"], start["tst"]["tst-uuid"]
@@ -369,7 +369,7 @@ def test_stopping_the_vehicle_drops_its_waiting_plan(panel, button: str, clicks:
     for _ in range(clicks):
         getattr(panel.widget.ui, button).click()
     # The officer drains tasks-executing after a stop; the plan must not start then.
-    panel.receive("tst_execution_info", _executionInfo([]))
+    panel.receive("direct_execution_info", _executionInfo([]))
 
     assert panel.client.commands("start-tst") == []
     assert "sam1: plan dropped" in panel.widget.ui.vehiclesSelectedLabel.text()
@@ -381,7 +381,7 @@ def test_upload_again_and_cancel_takes_the_waiting_plan_back(panel):
 
     _answerBusyDialog("Cancel", seen)
     panel.widget.ui.uploadMissionPlanButton.click()
-    panel.receive("tst_execution_info", _executionInfo([]))
+    panel.receive("direct_execution_info", _executionInfo([]))
 
     assert "already waiting" in seen[0]
     assert panel.client.commands("start-tst") == []
@@ -393,7 +393,7 @@ def test_a_task_that_ends_while_the_box_is_open_is_not_aborted_and_the_plan_star
     _answerBusyDialog(
         "Override",
         seen,
-        meanwhile=lambda: panel.receive("tst_execution_info", _executionInfo([])),
+        meanwhile=lambda: panel.receive("direct_execution_info", _executionInfo([])),
     )
     panel.widget.ui.uploadMissionPlanButton.click()
 
@@ -406,7 +406,7 @@ def test_a_server_busy_again_after_the_abort_drops_the_plan(panel):
     # The officer refuses by server, not by task: any task on move-to blocks the plan.
     other = GO_TO_DOCK | {"task-uuid": str(uuid4()), "description": "Someone else's"}
 
-    panel.receive("tst_execution_info", _executionInfo([other]))
+    panel.receive("direct_execution_info", _executionInfo([other]))
 
     assert panel.client.commands("start-tst") == []
     assert "sam1: plan dropped, move-to busy again" in panel.widget.ui.vehiclesSelectedLabel.text()
@@ -416,7 +416,7 @@ def test_a_task_status_row_reads_like_a_status_row(panel) -> None:
     # WARA-PS 1.1.2 officers name the row's status task-status.
     specRow = {key: value for key, value in GO_TO_DOCK.items() if key != "status"}
     events = QSignalSpy(panel.mqtt.vehicleTaskStateEvent)
-    panel.receive("tst_execution_info", _executionInfo([specRow | {"task-status": "paused"}]))
+    panel.receive("direct_execution_info", _executionInfo([specRow | {"task-status": "paused"}]))
     [[event]] = events
     [task] = event.tasksExecuting
     assert task.status == "paused"
@@ -443,7 +443,7 @@ def test_only_plan_and_task_signal_refusals_are_awaited_and_a_silent_vehicle_for
     panel.receive("tst/response", _reply(abortMission["com-uuid"], "invalid signal"))
     assert len(refusals) == 0
 
-    panel.receive("tst_execution_info", _executionInfo([]))
+    panel.receive("direct_execution_info", _executionInfo([]))
     panel.widget.ui.uploadMissionPlanButton.click()
     [start] = panel.client.commands("start-tst")
     panel.clock.now += 70
