@@ -96,6 +96,13 @@ def test_error_shows_red_banners_and_one_message(fleet) -> None:
     assert fleet.criticals() == [ERROR_MESSAGE]
 
 
+def test_a_position_named_in_rostype_only_is_read(fleet) -> None:
+    # WARA-PS 1.1.2 officers name the message in rostype; older ones in type.
+    fleet.receive("sensor/position", POSITION.replace(b'"type"', b'"rostype"'))
+
+    assert fleet.state.vehicleState(LOLO).latitude == 58.0
+
+
 def test_waiting_shows_banners_and_no_message(fleet) -> None:
     fleet.health("waiting")
 

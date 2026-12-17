@@ -197,10 +197,11 @@ class MqttService(QObject):
             if sensor == 'position':
                 data = json.loads(message.payload)
                 # Our GeoPoint class expects tolerance, but it is not a standard WARA-PS
-                # field, so we mock it to 0. Also, we expect rostype instead of type
+                # field, so we mock it to 0. WARA-PS 1.1.2 names the message in rostype;
+                # older officers name it in type only.
                 # TODO: carry position not as GeoPoint
                 data['tolerance'] = 0
-                data['rostype'] = data.pop('type')
+                data.setdefault('rostype', data.get('type'))
                 point = GeoPoint.fromJson(data)
 
                 vehicleSensorEvent.position = point
@@ -235,7 +236,8 @@ class MqttService(QObject):
                 WaraPsExecutingTask(
                     description=task['description'],
                     type=task['task-name'],
-                    status=task['status'],
+                    # WARA-PS 1.1.2 says task-status; older officers say status.
+                    status=task.get('task-status') or task['status'],
                     uuid=UUID(task['task-uuid'])
                 ) for task in data['tasks-executing']
             ]
