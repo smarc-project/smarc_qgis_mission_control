@@ -43,15 +43,22 @@ class AutomaticFormWidget(QWidget):
 
             field = self.createEditorWidget(form, spec.type())
             self._formLayout.setWidget(col, QFormLayout.FieldRole, field)
-
-            if issubclass(spec.type(), Enum):
-                self._mapper.addMapping(field, col, b"currentText")
-                # field.editTextChanged.connect(self._mapper.submit) # connects on field change (not suitable for manual keyboard input)
-                field.lineEdit().editingFinished.connect(self._mapper.submit) # connects on fiel change (enter/focus out)
-            else:
-                self._mapper.addMapping(field, col)
+            self._mapEditor(field, col, spec.type())
 
         self._mapper.toFirst()
+
+    def _mapEditor(self, field: QWidget, column: int, fieldType: Type) -> None:
+        if issubclass(fieldType, Enum):
+            self._mapper.addMapping(field, column, b"currentText")
+            # editingFinished, not every keystroke: a typed enum commits on enter or focus out
+            field.lineEdit().editingFinished.connect(self._mapper.submit)
+        elif fieldType is bool:
+            # A checkbox stays focused after a click, so AutoSubmit waits until the
+            # plan is committed. The hatch has to follow the tick itself.
+            self._mapper.addMapping(field, column)
+            field.toggled.connect(self._mapper.submit)
+        else:
+            self._mapper.addMapping(field, column)
 
     def createEditorWidget(self, parent: QWidget, t: Type):
         widget: QWidget

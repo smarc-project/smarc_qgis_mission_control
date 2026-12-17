@@ -127,7 +127,7 @@ def test_a_layer_dropped_into_a_mission_group_moves_out_with_a_note(iface, tmp_p
     _dragInLayersPanel(root.findLayer(userLayer), findMissionGroup(doc.plan.uuid), 0)
     _nextEventLoopTurn()
 
-    assert _layerNamesInGroupOf(doc) == ["Tracks", "Waypoints"]
+    assert _layerNamesInGroupOf(doc) == ["Areas", "Tracks", "Waypoints"]
     assert _namesIn(root) == ["my notes", "SMaRCMissions"]
     assert QgsProject.instance().mapLayer(userLayer.id()) is userLayer
     assert iface.messages == [
@@ -147,10 +147,10 @@ def test_a_layer_added_with_a_mission_layer_selected_lands_outside(iface, tmp_pa
     QgsProject.instance().addMapLayer(userLayer)
     QgsProject.instance().layerTreeRegistryBridge().setLayerInsertionPoint(
         QgsLayerTreeRegistryBridge.InsertionPoint(QgsProject.instance().layerTreeRoot(), 0))
-    assert _layerNamesInGroupOf(doc) == ["Tracks", "Waypoints", "my notes"]
+    assert _layerNamesInGroupOf(doc) == ["Areas", "Tracks", "Waypoints", "my notes"]
     _nextEventLoopTurn()
 
-    assert _layerNamesInGroupOf(doc) == ["Tracks", "Waypoints"]
+    assert _layerNamesInGroupOf(doc) == ["Areas", "Tracks", "Waypoints"]
     assert _namesIn(QgsProject.instance().layerTreeRoot()) == ["my notes", "SMaRCMissions"]
     assert len(iface.messages) == 1
     context.cleanup()
@@ -164,7 +164,7 @@ def test_our_own_layers_stay_and_say_nothing(iface, tmp_path: Path):
     context.loadMissionFromFile(path)
     _nextEventLoopTurn()
 
-    assert _layerNamesInGroupOf(doc) == ["Tracks", "Waypoints"]
+    assert _layerNamesInGroupOf(doc) == ["Areas", "Tracks", "Waypoints"]
     assert iface.messages == []
     context.cleanup()
     assert QgsProject.instance().layerTreeRoot().children() == []
@@ -186,10 +186,10 @@ def test_a_saved_project_with_a_user_layer_in_the_group_rebuilds_with_only_the_p
     context.loadMissionFromFile(path)
     doc = next(iter(context._missionDocuments.values()))
 
-    assert _layerNamesInGroupOf(doc) == ["Tracks", "Waypoints"]
+    assert _layerNamesInGroupOf(doc) == ["Areas", "Tracks", "Waypoints"]
     assert doc.layerBridge.waypointLayer.featureCount() == 2
     layerNames = [layer.name() for layer in QgsProject.instance().mapLayers().values()]
-    assert sorted(layerNames) == ["Tracks", "Waypoints", "my notes"]
+    assert sorted(layerNames) == ["Areas", "Tracks", "Waypoints", "my notes"]
     root = QgsProject.instance().layerTreeRoot()
     assert _namesIn(root) == ["my notes", "SMaRCMissions"]
     assert root.findLayer(userLayerId) is not None
@@ -227,9 +227,9 @@ def test_a_project_saved_before_groups_had_marks_reuses_its_groups(iface, tmp_pa
     root = project.layerTreeRoot()
     assert _namesIn(root) == ["my notes", "SMaRCMissions"]
     assert _namesIn(root.children()[1]) == [str(doc.plan.uuid)]
-    assert _layerNamesInGroupOf(doc) == ["Tracks", "Waypoints"]
+    assert _layerNamesInGroupOf(doc) == ["Areas", "Tracks", "Waypoints"]
     assert sorted(layer.name() for layer in project.mapLayers().values()) == [
-        "Tracks", "Waypoints", "my notes"]
+        "Areas", "Tracks", "Waypoints", "my notes"]
     context.cleanup()
     assert _namesIn(root) == ["my notes"]
 
@@ -257,7 +257,7 @@ def test_a_layer_moves_out_next_to_a_mission_group_the_user_moved_into_their_gro
     _nextEventLoopTurn()
 
     assert _namesIn(survey) == ["my notes", str(doc.plan.uuid)]
-    assert _layerNamesInGroupOf(doc) == ["Tracks", "Waypoints"]
+    assert _layerNamesInGroupOf(doc) == ["Areas", "Tracks", "Waypoints"]
     context.cleanup()
     assert _namesIn(root) == ["survey day"]
     assert _namesIn(survey) == ["my notes"]
@@ -302,7 +302,7 @@ def test_the_users_duplicates_of_our_layers_move_out_and_survive_a_reload(
     doc = context._missionDocuments[doc.plan.uuid]
     _nextEventLoopTurn()
 
-    assert _layerNamesInGroupOf(doc) == ["Tracks", "Waypoints"]
+    assert _layerNamesInGroupOf(doc) == ["Areas", "Tracks", "Waypoints"]
     context.cleanup()
     for duplicateId in duplicateIds:
         assert QgsProject.instance().mapLayer(duplicateId) is not None
@@ -350,7 +350,7 @@ def test_a_pasted_copy_of_a_mission_group_moves_out_as_the_users_group(
     assert copy.customProperty(MISSION_GROUP_PROPERTY) is None
     assert sorted(node.layerId() for node in copy.findLayers()) == sorted(copyLayerIds)
     assert findMissionGroup(doc.plan.uuid) is original
-    assert _layerNamesInGroupOf(doc) == ["Tracks", "Waypoints"]
+    assert _layerNamesInGroupOf(doc) == ["Areas", "Tracks", "Waypoints"]
 
     context.loadMissionFromFile(path)
     doc = context._missionDocuments[doc.plan.uuid]
