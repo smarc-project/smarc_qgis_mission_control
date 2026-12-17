@@ -40,9 +40,9 @@ class _RecordingMenu(QMenu):
 
 
 def _executionInfo(available: list[dict], executing: list[dict]) -> bytes:
-    # The officer's tst_execution_info, as waraps_officer.replies.ExecutionInfo writes it.
+    # The officer's direct_execution_info, as waraps_officer.replies.ExecutionInfo writes it.
     return json.dumps({
-        "name": "sam1", "rate": 1.0, "type": "TSTExecutionInfo", "stamp": 0.0,
+        "name": "sam1", "rate": 1.0, "type": "DirectExecutionInfo", "stamp": 0.0,
         "tasks-available": available,
         "tasks-executing": executing,
     }).encode()
@@ -81,7 +81,7 @@ def fleet(qgis_app, monkeypatch: pytest.MonkeyPatch):
         message = SimpleNamespace(topic=f"{SAM}/{subtopic}", payload=payload)
         mqtt.onMqttMessage(None, None, message)
 
-    receive("tst_execution_info", _executionInfo(
+    receive("direct_execution_info", _executionInfo(
         [_available("move-to", ["$abort"]), _available("survey", ALL_SIGNALS)],
         [
             _executing(GO_TO_DOCK, "move-to", "running", "Go to dock"),
@@ -160,7 +160,7 @@ def test_continue_is_offered_only_for_a_paused_task(fleet):
     running = {action.text(): action.isEnabled() for action in _rightClickRow(fleet.card, 1).actions()}
     assert (running["Pause"], running["Continue"]) == (True, False)
 
-    fleet.receive("tst_execution_info", _executionInfo(
+    fleet.receive("direct_execution_info", _executionInfo(
         [_available("survey", ALL_SIGNALS)],
         [_executing(SURVEY, "survey", "paused", "Survey")],
     ))
@@ -169,7 +169,7 @@ def test_continue_is_offered_only_for_a_paused_task(fleet):
 
 
 def test_a_task_its_server_does_not_list_says_it_takes_no_signals(fleet):
-    fleet.receive("tst_execution_info", _executionInfo(
+    fleet.receive("direct_execution_info", _executionInfo(
         [],
         [_executing(SURVEY, "survey", "running", "")],
     ))
@@ -183,7 +183,7 @@ def test_a_task_its_server_does_not_list_says_it_takes_no_signals(fleet):
 
 
 def test_a_signal_the_plugin_does_not_know_is_not_offered(fleet):
-    fleet.receive("tst_execution_info", _executionInfo(
+    fleet.receive("direct_execution_info", _executionInfo(
         [_available("survey", ["$pause", "$self-destruct"])],
         [_executing(SURVEY, "survey", "running", "Survey")],
     ))
@@ -203,7 +203,7 @@ def test_skip_still_sends_enough_to_the_first_task(fleet):
 def test_a_task_being_stopped_takes_no_more_signals(fleet, status: str):
     # The officer keeps it in tasks-executing until the cancel lands; a $pause then
     # would overwrite the stop.
-    fleet.receive("tst_execution_info", _executionInfo(
+    fleet.receive("direct_execution_info", _executionInfo(
         [_available("survey", ALL_SIGNALS)],
         [_executing(SURVEY, "survey", status, "Survey")],
     ))
