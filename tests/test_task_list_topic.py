@@ -18,7 +18,7 @@ TASK = {
 def _message(subtopic: str):
     return SimpleNamespace(
         topic=f"{SAM}/{subtopic}",
-        payload=json.dumps({"tasks-executing": [TASK]}).encode(),
+        payload=json.dumps({"tasks-available": [], "tasks-executing": [TASK]}).encode(),
     )
 
 
