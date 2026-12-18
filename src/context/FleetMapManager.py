@@ -52,6 +52,8 @@ class VehicleMapObject:
     lastLatitude: float | None = None
     positionFid: int | None = None
     trackFid: int | None = None
+    # The live view's checkbox. Kept here because a group made again starts checked.
+    shownOnMap: bool = True
 
 
 # Positions kept per vehicle; at one position a second that is about a quarter of an hour.
@@ -194,7 +196,7 @@ class FleetMapManager(QObject):
         for topic, vehicle in list(self._vehicles.items()):
             state = self._fleetState.vehicleState(topic)
             color = state.mapColor if state is not None else QColor(127, 127, 127)
-            fresh = self._addVehicleLayers(topic, color)
+            fresh = self._addVehicleLayers(topic, color, shown=vehicle.shownOnMap)
             fresh.points = vehicle.points
             fresh.lastLatitude = vehicle.lastLatitude
             fresh.lastLongitude = vehicle.lastLongitude
@@ -268,7 +270,7 @@ class FleetMapManager(QObject):
             'line_width': '0.8',
         })
 
-    def _addVehicleLayers(self, topic: str, color: QColor) -> VehicleMapObject:
+    def _addVehicleLayers(self, topic: str, color: QColor, shown: bool) -> VehicleMapObject:
         qgs = QgsProject.instance()
         with keepProjectDirtyFlag():
             mother = self.ensureMother()
@@ -276,6 +278,7 @@ class FleetMapManager(QObject):
             group = mother.insertGroup(0, self.vehicleGroupName(topic))
             group.setCustomProperty(VEHICLE_PROPERTY, topic)
             group.setExpanded(True)
+            group.setItemVisibilityChecked(shown)
 
             position = self._makeLayer('point?crs=epsg:4326', POSITION_LAYER_NAME)
             position.dataProvider().addAttributes([
@@ -316,7 +319,7 @@ class FleetMapManager(QObject):
             qgs.addMapLayer(track, False)
             group.addLayer(position)
             group.addLayer(track)
-        return VehicleMapObject(topic, position, track)
+        return VehicleMapObject(topic, position, track, shownOnMap=shown)
 
     def _vehicleGroup(self, topic: str) -> QgsLayerTreeGroup | None:
         root = QgsProject.instance().layerTreeRoot()
@@ -331,7 +334,7 @@ class FleetMapManager(QObject):
             return
         state = self._fleetState.vehicleState(vehicleTopic)
         assert state
-        self._vehicles[vehicleTopic] = self._addVehicleLayers(vehicleTopic, state.mapColor)
+        self._vehicles[vehicleTopic] = self._addVehicleLayers(vehicleTopic, state.mapColor, shown=True)
         self.vehicleDiscovered.emit(vehicleTopic)
 
     @pyqtSlot(str)
@@ -369,7 +372,7 @@ class FleetMapManager(QObject):
                     parent.removeChildNode(group)
         state = self._fleetState.vehicleState(topic)
         color = state.mapColor if state is not None else QColor(127, 127, 127)
-        fresh = self._addVehicleLayers(topic, color)
+        fresh = self._addVehicleLayers(topic, color, shown=old.shownOnMap)
         fresh.points = old.points
         fresh.lastLatitude = old.lastLatitude
         fresh.lastLongitude = old.lastLongitude
@@ -448,18 +451,11 @@ class FleetMapManager(QObject):
         for _ in range(excess):
             vehicle.points.popleft()
 
-    def _isShownOnMap(self, vehicleTopic: str) -> bool:
-        """Whether the vehicle is checked in the live view.
-
-        The vehicle's renderer category keeps that, so the track reads it
-        from there instead of keeping a second copy.
-        """
-        renderer = self._waypointLayer.renderer()
-        catIdx = renderer.categoryIndexForLabel(vehicleTopic)
-        return catIdx < 0 or renderer.categories()[catIdx].renderState()
-
     @pyqtSlot(str, bool)
     def onShowOnMapChanged(self, vehicleTopic: str, shown: bool) -> None:
+        vehicle = self._vehicles.get(vehicleTopic)
+        if vehicle is not None:
+            vehicle.shownOnMap = shown
         group = self._vehicleGroup(vehicleTopic)
         if group is not None:
             with keepProjectDirtyFlag():
