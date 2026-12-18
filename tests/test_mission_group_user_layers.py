@@ -375,3 +375,16 @@ def test_reloading_and_closing_a_mission_after_the_user_renamed_the_smarc_group(
     assert _namesIn(root) == ["my missions"]
     context.cleanup()
     assert root.children() == []
+
+
+def test_quitting_does_not_ask_about_the_mission_layers(iface, tmp_path: Path):
+    context = MissionContext()
+    _openMission(context, _missionFile(tmp_path))
+
+    # QGIS asks on quit to keep the features of a memory layer without this mark
+    missionLayers = [layer for layer in QgsProject.instance().mapLayers().values()
+                     if layer.customProperty(MISSION_LAYER_PROPERTY) == layer.id()]
+    assert sorted(layer.name() for layer in missionLayers) == ["Areas", "Tracks", "Waypoints"]
+    for layer in missionLayers:
+        assert layer.customProperty("skipMemoryLayersCheck")
+    context.cleanup()

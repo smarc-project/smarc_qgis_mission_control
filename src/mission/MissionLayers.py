@@ -83,6 +83,9 @@ def _markGroupsSavedWithoutMarks(planUuid: UUID) -> None:
 def addMissionLayer(group: QgsLayerTreeGroup, layer: QgsMapLayer) -> None:
     """Mark `layer` as the plugin's, add it to the project and put it in `group`."""
     layer.setCustomProperty(MISSION_LAYER_PROPERTY, layer.id())
+    # A memory layer: QGIS would ask on quit whether to keep its features, and the plan
+    # file already keeps them. The vehicle and map object layers say the same.
+    layer.setCustomProperty('skipMemoryLayersCheck', 1)
     QgsProject.instance().addMapLayer(layer, False)
     group.addLayer(layer)
 
