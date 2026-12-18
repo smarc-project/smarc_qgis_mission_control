@@ -7,6 +7,7 @@ from qgis.utils import iface
 
 from qgis.PyQt import sip
 from qgis.PyQt.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
+from qgis.PyQt.QtXml import QDomDocument
 
 from ..domain.missionplan import GroupKind, MissionPlan
 from ..domain.tasks import PendingWaypointTask
@@ -261,7 +262,8 @@ class MissionContext(QObject):
         for doc in list(self._missionDocuments.values()):
             self._closeMission(doc)
 
-    def _onProjectRead(self, _document=None) -> None:
+    @pyqtSlot(QDomDocument)
+    def _onProjectRead(self, _document: QDomDocument) -> None:
         # Reading a project clears the old one first, which closed every mission, so the
         # mission layers and groups here are only the saved ones, empty. A layer the user
         # put in a mission's group moves out with the same note as on a load.

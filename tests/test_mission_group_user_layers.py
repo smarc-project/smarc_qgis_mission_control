@@ -92,6 +92,11 @@ def _putInGroupOf(doc: MissionDocument, layer: QgsVectorLayer) -> QgsVectorLayer
     return layer
 
 
+def _missionLayers() -> list[QgsMapLayer]:
+    return [layer for layer in QgsProject.instance().mapLayers().values()
+            if layer.customProperty(MISSION_LAYER_PROPERTY) == layer.id()]
+
+
 def _nextEventLoopTurn() -> None:
     QApplication.processEvents()
 
@@ -390,8 +395,7 @@ def test_a_saved_project_brings_back_no_mission_layers(iface, tmp_path: Path):
     assert QgsProject.instance().read(str(projectPath))
 
     project = QgsProject.instance()
-    assert [layer for layer in project.mapLayers().values()
-            if layer.customProperty(MISSION_LAYER_PROPERTY) == layer.id()] == []
+    assert _missionLayers() == []
     assert findSmarcGroup() is None
     assert _namesIn(project.layerTreeRoot()) == ["my notes"]
     assert project.mapLayer(userLayerId) is not None
@@ -404,8 +408,7 @@ def test_quitting_does_not_ask_about_the_mission_layers(iface, tmp_path: Path):
     _openMission(context, _missionFile(tmp_path))
 
     # QGIS asks on quit to keep the features of a memory layer without this mark
-    missionLayers = [layer for layer in QgsProject.instance().mapLayers().values()
-                     if layer.customProperty(MISSION_LAYER_PROPERTY) == layer.id()]
+    missionLayers = _missionLayers()
     assert sorted(layer.name() for layer in missionLayers) == ["Areas", "Tracks", "Waypoints"]
     for layer in missionLayers:
         assert layer.customProperty("skipMemoryLayersCheck")
