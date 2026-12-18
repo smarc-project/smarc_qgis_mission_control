@@ -32,6 +32,7 @@ from src.mission.MissionLayers import (
     MISSION_LAYER_PROPERTY,
     SMARC_GROUP_PROPERTY,
     findMissionGroup,
+    findSmarcGroup,
 )
 
 
@@ -191,7 +192,8 @@ def test_a_saved_project_with_a_user_layer_in_the_group_rebuilds_with_only_the_p
     layerNames = [layer.name() for layer in QgsProject.instance().mapLayers().values()]
     assert sorted(layerNames) == ["Areas", "Tracks", "Waypoints", "my notes"]
     root = QgsProject.instance().layerTreeRoot()
-    assert _namesIn(root) == ["my notes", "SMaRCMissions"]
+    # Opening the project took the saved SMaRC group away, so the load made a new one on top
+    assert _namesIn(root) == ["SMaRCMissions", "my notes"]
     assert root.findLayer(userLayerId) is not None
     assert len(iface.messages) == 1
     context.cleanup()
@@ -375,6 +377,26 @@ def test_reloading_and_closing_a_mission_after_the_user_renamed_the_smarc_group(
     assert _namesIn(root) == ["my missions"]
     context.cleanup()
     assert root.children() == []
+
+
+def test_a_saved_project_brings_back_no_mission_layers(iface, tmp_path: Path):
+    context = MissionContext()
+    _openMission(context, _missionFile(tmp_path))
+    userLayerId = QgsProject.instance().addMapLayer(_userLayer()).id()
+    projectPath = tmp_path / "with-mission.qgz"
+    assert QgsProject.instance().write(str(projectPath))
+    QgsProject.instance().clear()
+
+    assert QgsProject.instance().read(str(projectPath))
+
+    project = QgsProject.instance()
+    assert [layer for layer in project.mapLayers().values()
+            if layer.customProperty(MISSION_LAYER_PROPERTY) == layer.id()] == []
+    assert findSmarcGroup() is None
+    assert _namesIn(project.layerTreeRoot()) == ["my notes"]
+    assert project.mapLayer(userLayerId) is not None
+    assert not project.isDirty()
+    context.cleanup()
 
 
 def test_quitting_does_not_ask_about_the_mission_layers(iface, tmp_path: Path):

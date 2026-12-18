@@ -19,6 +19,7 @@ __all__ = [
     "findSmarcGroup",
     "missionLayerIds",
     "moveUserNodesOutOfMissionGroups",
+    "removeSavedMissionLayers",
 ]
 
 # Marks a mission's layer group with its plan's uuid. The Layers panel moves a dragged
@@ -183,3 +184,23 @@ def moveUserNodesOutOfMissionGroups() -> list[QgsLayerTreeNode]:
         node.parent().removeChildNode(node)
         moved.append(clone)
     return moved
+
+
+def removeSavedMissionLayers() -> None:
+    """Remove the mission layers and groups a saved project brought back.
+
+    Our layers are memory layers: a project saved with a mission open brings them back
+    empty, with no mission behind them, so nothing would ever clear them. The user's
+    layers and groups in our groups move out first and stay.
+    """
+    moveUserNodesOutOfMissionGroups()
+    project = QgsProject.instance()
+    project.removeMapLayers([
+        layer.id() for layer in project.mapLayers().values()
+        if layer.customProperty(MISSION_LAYER_PROPERTY) == layer.id()
+    ])
+    for group in _missionGroups():
+        group.parent().removeChildNode(group)
+    smarcGroup = findSmarcGroup()
+    if smarcGroup is not None:
+        smarcGroup.parent().removeChildNode(smarcGroup)

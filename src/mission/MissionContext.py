@@ -11,8 +11,9 @@ from qgis.PyQt.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
 from ..domain.missionplan import GroupKind, MissionPlan
 from ..domain.tasks import PendingWaypointTask
 from ..domain.taskspatial import iterTaskWaypoints
+from ..projectdirty import keepProjectDirtyFlag
 from .MissionDocument import MissionDocument
-from .MissionLayers import moveUserNodesOutOfMissionGroups
+from .MissionLayers import moveUserNodesOutOfMissionGroups, removeSavedMissionLayers
 from .MissionMapManager import MissionMapManager
 
 __all__ = ["MissionContext"]
@@ -54,6 +55,7 @@ class MissionContext(QObject):
         self.mapManager = MissionMapManager(self)
         self.mapManager.initialWaypointPicked.connect(self.onInitialWaypointPicked)
         QgsProject.instance().cleared.connect(self._closeEveryMission)
+        QgsProject.instance().readProject.connect(self._onProjectRead)
 
         self._userNodesCheck = QTimer(self)
         self._userNodesCheck.setSingleShot(True)
@@ -259,8 +261,17 @@ class MissionContext(QObject):
         for doc in list(self._missionDocuments.values()):
             self._closeMission(doc)
 
+    def _onProjectRead(self, _document=None) -> None:
+        # Reading a project clears the old one first, which closed every mission, so the
+        # mission layers and groups here are only the saved ones, empty. A layer the user
+        # put in a mission's group moves out with the same note as on a load.
+        with keepProjectDirtyFlag():
+            self._moveUserNodesOutOfMissionGroups()
+            removeSavedMissionLayers()
+
     def cleanup(self) -> None:
         QgsProject.instance().cleared.disconnect(self._closeEveryMission)
+        QgsProject.instance().readProject.disconnect(self._onProjectRead)
         QgsProject.instance().layerTreeRoot().addedChildren.disconnect(self._onLayerTreeNodesAdded)
         self._userNodesCheck.stop()
         # Closing removes the missions' groups with everything in them
