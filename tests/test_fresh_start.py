@@ -1,5 +1,4 @@
 import qgis.utils
-from qgis.core import QgsProject
 
 from qgis.PyQt.QtCore import QObject, pyqtSignal
 from qgis.PyQt.QtWidgets import QMainWindow
@@ -30,11 +29,12 @@ def test_loads_before_qgis_has_finished_starting(qgis_app, monkeypatch):
 
     manager = FleetMapManager(_Fleet(), None)
     try:
-        assert not QgsProject.instance().mapLayersByName("SMaRCVehiclePositionLayer")
+        assert FleetMapManager.findMother() is None
 
         startup.initializationCompleted.emit()
 
-        [layer] = QgsProject.instance().mapLayersByName("SMaRCVehiclePositionLayer")
-        assert "Heading" in layer.mapTipTemplate()
+        mother = FleetMapManager.findMother()
+        assert mother is not None
+        assert mother.name() == FleetMapManager.LAYER_NAME
     finally:
         manager.cleanup()

@@ -19,12 +19,18 @@ class _MapManager:
     def clearAllVehicleMarkers(self): ...
 
 
+class _MapObjects:
+    def onShowOnMapChanged(self, topic, shown): ...
+
+
 @pytest.fixture
 def lists(qgis_app):
     mqtt = MqttService(None)
     state = FleetState(mqtt, None)
     fleet = FleetControlWidget(state, _MapManager())
-    live = LiveViewWidget(SimpleNamespace(state=state, mapManager=_MapManager()))
+    live = LiveViewWidget(SimpleNamespace(
+        state=state, mapManager=_MapManager(), mapObjects=_MapObjects(),
+    ))
 
     def receive(subtopic, payload):
         mqtt.onMqttMessage(None, None, SimpleNamespace(topic=f"{SAM}/{subtopic}", payload=payload))

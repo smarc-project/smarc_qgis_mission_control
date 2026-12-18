@@ -105,6 +105,12 @@ class SMaRCMissionControlPlugin(QObject):
         )
         self.missionControlAction.setText("Open Mission Control")
         self.menu.addAction(self.missionControlAction)
+        clearMapObjectsAction = self.menu.addAction(
+            "Clear map objects from this map",
+            self.fleetContext.mapObjects.clearMapObjects,
+        )
+        # Map objects stay on the broker (retained), so they are back on the next reconnect.
+        clearMapObjectsAction.setStatusTip("Map objects stay on the MQTT broker and come back when sent again")
         self.menu.addSeparator()
         self.toolbar.addAction(self.missionControlAction)
         
@@ -183,19 +189,8 @@ class SMaRCMissionControlPlugin(QObject):
 
         # Clean up scratch layers created at runtime
         self.missionContext.cleanup()
+        self.fleetContext.mapObjects.cleanup()
         self.fleetContext.mapManager.cleanup()
-
-        # TODO: can be cleaner
-        # qgs = QgsProject.instance()
-        # for doc in self.missionContext._missionDocuments.values():
-        #     qgs.removeMapLayer(doc.layerBridge.waypointLayer)
-
-        # qgs.removeMapLayer(self.fleetContext.mapManager._waypointLayer)
-
-        # TODO: move into mapManager (as to not reach into _vehicles here)
-        # TODO: implement self.fleetContext.mapManager.cleanup()
-        for vehicle in self.fleetContext.mapManager._vehicles.values():
-            self.iface.mapCanvas().scene().removeItem(vehicle.trackRubberBand)
 
         if self.menu is not None:
             self.iface.pluginMenu().removeAction(self.menu.menuAction())
