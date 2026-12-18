@@ -39,6 +39,8 @@ class TaskTreeModel(QAbstractItemModel):
         self._doc.groupAdded.connect(self._on_node_added)
         self._doc.groupDeleted.connect(self._reset)
         self._doc.taskChanged.connect(self._on_task_changed)
+        self._doc.beforeNodeReordered.connect(self._on_before_node_reordered)
+        self._doc.nodeReordered.connect(self._on_node_reordered)
         self._reset()
 
     def unbind(self) -> None:
@@ -48,6 +50,8 @@ class TaskTreeModel(QAbstractItemModel):
             self._doc.groupAdded.disconnect(self._on_node_added)
             self._doc.groupDeleted.disconnect(self._reset)
             self._doc.taskChanged.disconnect(self._on_task_changed)
+            self._doc.beforeNodeReordered.disconnect(self._on_before_node_reordered)
+            self._doc.nodeReordered.disconnect(self._on_node_reordered)
         self._doc = None
         self._reset()
 
@@ -176,3 +180,16 @@ class TaskTreeModel(QAbstractItemModel):
         if first.isValid():
             self.dataChanged.emit(first, self.indexOf(node, len(self._columns) - 1))
 
+    @pyqtSlot(UUID, int, int)
+    def _on_before_node_reordered(self, uuid: UUID, fromIndex: int, toIndex: int) -> None:
+        # beginMoveRows keeps the current row. The _reset the other handlers use drops it,
+        # which closes the task editor and rebinds the waypoint table. parent() finds the
+        # group with plan.locate, and the node is still at fromIndex here.
+        parent = self.parent(self.indexOf(self._doc.plan.findNode(uuid)))
+        # Qt counts the destination before the row leaves: moving down, that is one past.
+        destination = toIndex + 1 if toIndex > fromIndex else toIndex
+        self.beginMoveRows(parent, fromIndex, fromIndex, parent, destination)
+
+    @pyqtSlot(UUID, int, int)
+    def _on_node_reordered(self, _uuid: UUID, _fromIndex: int, _toIndex: int) -> None:
+        self.endMoveRows()

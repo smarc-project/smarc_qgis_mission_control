@@ -98,6 +98,10 @@ class MissionPlanWidget(QWidget):
         self.ui.buttonAddTask.setMenu(add_menu)
         self.ui.buttonAddTask.setPopupMode(QToolButton.InstantPopup)
         self.ui.buttonRemoveTask.clicked.connect(self.onRemoveTaskClicked)
+        self.ui.buttonMoveTaskUp.setIcon(QgsApplication.getThemeIcon("mActionArrowUp.svg"))
+        self.ui.buttonMoveTaskUp.clicked.connect(lambda: self._moveCurrentNode(-1))
+        self.ui.buttonMoveTaskDown.setIcon(QgsApplication.getThemeIcon("mActionArrowDown.svg"))
+        self.ui.buttonMoveTaskDown.clicked.connect(lambda: self._moveCurrentNode(1))
         self.ui.taskList.customContextMenuRequested.connect(self.onTaskMenu)
         # The row was shorter than the font, so the glyphs sat on the top border
         # and the timeout looked empty.
@@ -126,6 +130,14 @@ class MissionPlanWidget(QWidget):
         self.ui.taskList.selectionModel().selectionChanged.connect(
             self.onTaskSelectionChanged
         )
+        # A move keeps the selection, and a click on a group changes the current row after
+        # its selection. Either can change whether the current node has room to move.
+        # Adds and deletes reset the model today; the insert and remove signals keep the
+        # buttons right if they ever insert or remove rows instead, as the waypoint table's do.
+        for signal in (self.taskListModel.rowsInserted, self.taskListModel.rowsRemoved,
+                       self.taskListModel.rowsMoved, self.taskListModel.modelReset,
+                       self.ui.taskList.selectionModel().currentChanged):
+            signal.connect(self._refreshMoveUpDownEnabled)
 
         # Create and setup task editor widgets
         for typeId, taskCls in TaskRegistry.registry.items():
@@ -207,6 +219,7 @@ class MissionPlanWidget(QWidget):
         tasks = [node for node in nodes if isinstance(node, Task)]
 
         self.ui.buttonRemoveTask.setEnabled(any(node is not self._mission_root() for node in nodes))
+        self._refreshMoveUpDownEnabled()
 
         if len(tasks) == 1 and len(nodes) == 1:
             self.activateEditorForTask(tasks[0])
@@ -257,6 +270,37 @@ class MissionPlanWidget(QWidget):
                 doc.deleteTask(node)
             elif isinstance(node, TaskGroup):
                 doc.deleteGroup(node)
+
+    def _moveCurrentNode(self, step: int) -> None:
+        doc = self._document()
+        node = self.taskListModel.node(self.ui.taskList.currentIndex())
+        if doc is None or node is None or node is doc.plan:
+            return
+        # The model moves the row, so the current row, the selection and the open
+        # editor stay with the node.
+        doc.reorderNode(node.uuid, step)
+        self.ui.taskList.scrollTo(self.ui.taskList.currentIndex())
+
+    @pyqtSlot()
+    def _refreshMoveUpDownEnabled(self) -> None:
+        # One node moves at a time. A click on a group also selects its children,
+        # and that is still the one group.
+        self.ui.buttonMoveTaskUp.setEnabled(False)
+        self.ui.buttonMoveTaskDown.setEnabled(False)
+        plan = self.taskListModel.plan()
+        node = self.taskListModel.node(self.ui.taskList.currentIndex())
+        if plan is None or node is None or node is plan:
+            return
+        family = {id(node)}
+        if isinstance(node, TaskGroup):
+            family |= {id(child) for _, _, child in walk(node.children)}
+        selected = {id(self.taskListModel.node(index))
+                    for index in self.ui.taskList.selectionModel().selectedRows()}
+        if selected != family:
+            return
+        owner, row = plan.locate(node)
+        self.ui.buttonMoveTaskUp.setEnabled(row > 0)
+        self.ui.buttonMoveTaskDown.setEnabled(row < len(plan.children_of(owner)) - 1)
 
     def _onTreeReset(self) -> None:
         self.ui.taskList.expandAll()

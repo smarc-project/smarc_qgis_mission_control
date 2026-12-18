@@ -21,6 +21,7 @@ __all__ = [
     "AddWaypointUndoCommand",
     "DeleteWaypointUndoCommand",
     "ReorderWaypointUndoCommand",
+    "ReorderNodeUndoCommand",
     "SetWaypointPositionUndoCommand",
     "SetWaypointFieldUndoCommand",
     "SetTaskFieldUndoCommand",
@@ -166,6 +167,23 @@ class ReorderWaypointUndoCommand(MissionUndoCommand):
 
     def undo(self) -> None:
         self._doc._reorderTaskWaypoint(self._task, self._fieldName, self._newIndex, self._oldIndex)
+
+class ReorderNodeUndoCommand(MissionUndoCommand):
+    """Takes a task or group to another place among its siblings."""
+
+    def __init__(self, doc: MissionDocument, owner: TaskGroup | None,
+                 oldIndex: int, newIndex: int) -> None:
+        super().__init__(doc)
+
+        self._ownerUuid = None if owner is None else owner.uuid
+        self._oldIndex = oldIndex
+        self._newIndex = newIndex
+
+    def redo(self) -> None:
+        self._doc._reorderNode(self._ownerUuid, self._oldIndex, self._newIndex)
+
+    def undo(self) -> None:
+        self._doc._reorderNode(self._ownerUuid, self._newIndex, self._oldIndex)
 
 class SetWaypointPositionUndoCommand(MissionUndoCommand):
     _waypoint: Waypoint
