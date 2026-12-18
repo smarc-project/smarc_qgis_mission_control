@@ -35,6 +35,7 @@ from .MissionUndoCommand import (
     DeleteTaskUndoCommand,
     DeleteWaypointUndoCommand,
     MissionUndoCommand,
+    ReorderNodeUndoCommand,
     ReorderWaypointUndoCommand,
     SetMissionFieldUndoCommand,
     SetTaskDescriptionUndoCommand,
@@ -63,6 +64,9 @@ class MissionDocument(QObject):
     # A group's own add and delete. The task signals above carry only tasks.
     groupAdded = pyqtSignal(UUID, int)
     groupDeleted = pyqtSignal(UUID, int)
+    # A task or group moved among its siblings: its uuid, index before the move, index after it.
+    beforeNodeReordered = pyqtSignal(UUID, int, int)
+    nodeReordered = pyqtSignal(UUID, int, int)
 
     beforeWaypointAdded = pyqtSignal(UUID, str, UUID, int)
     waypointAdded = pyqtSignal(UUID, str, UUID)
@@ -297,8 +301,43 @@ class MissionDocument(QObject):
 
         self.taskDeleted.emit(task.uuid, index)
 
-    # TODO: move task to a specific index
-    # def moveTask(self, taskUuid: UUID, index: int): ...
+    def reorderNode(self, nodeUuid: UUID, step: int) -> None:
+        """Shift a task or group `step` places among its siblings, as one undo step.
+
+        A negative step shifts it towards the start of its group. It never leaves its
+        group: a task taken into a concurrent group would run at the same time as the
+        others. Raises ValueError, and changes nothing, when no task or group has that
+        uuid, the step is 0, or the node would leave its group.
+        """
+        node = self.plan.findNode(nodeUuid)
+        location = None if node is None else self.plan.locate(node)
+        if location is None:
+            raise ValueError(f"No task or group {nodeUuid} in this mission")
+        if step == 0:
+            # A move onto its own row is no move, and Qt refuses it.
+            raise ValueError("Reordering a task or group needs a step other than 0")
+        owner, index = location
+        count = len(self.plan.children_of(owner))
+        if not 0 <= index + step < count:
+            raise ValueError(f"Moving row {index} by {step} leaves a group of {count}")
+
+        if isinstance(node, TaskGroup):
+            what = node.kind.label.lower()
+        else:
+            what = f"task {node.type}"
+        direction = "up" if step < 0 else "down"
+        cmd = ReorderNodeUndoCommand(self, owner, index, index + step)
+        with self.layerBridge.customEditCommand(f"Move {what} ({node.description}) {direction}"):
+            self._keepalive_undo.append(cmd)
+            self.layerBridge.waypointLayer.undoStack().push(cmd)
+
+    def _reorderNode(self, ownerUuid: UUID | None, fromIndex: int, toIndex: int) -> None:
+        """Take the node at `fromIndex` in the group (None: the root) to `toIndex`."""
+        container = self._container(ownerUuid)
+        node = container[fromIndex]
+        self.beforeNodeReordered.emit(node.uuid, fromIndex, toIndex)
+        container.insert(toIndex, container.pop(fromIndex))
+        self.nodeReordered.emit(node.uuid, fromIndex, toIndex)
 
     # TODO: accept index?
     # TODO: other waypoint parameters

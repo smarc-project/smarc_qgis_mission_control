@@ -110,6 +110,10 @@ class MissionTracks(QObject):
 
         self._doc.taskAdded.connect(self.onTaskAdded)
         self._doc.beforeTaskDeleted.connect(self.onBeforeTaskDeleted)
+        # A task or group that moves takes its leaves with it, which relinks the
+        # route at both ends of it and at both ends of where it lands.
+        self._doc.nodeReordered.connect(
+            lambda nodeUuid, fromIndex, toIndex: self.rebuildLayerFromMissionPlan(self._doc.plan))
 
     def _createActiveRenderer(self) -> QgsFeatureRenderer:
         # Setup symbology for the layer
