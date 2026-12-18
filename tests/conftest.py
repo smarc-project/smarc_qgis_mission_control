@@ -20,7 +20,7 @@ if str(PLUGIN_ROOT) not in sys.path:
 
 import pytest
 from qgis.core import QgsApplication, QgsProject
-from qgis.gui import QgsLayerTreeMapCanvasBridge, QgsMapCanvas, QgsRubberBand
+from qgis.gui import QgsLayerTreeMapCanvasBridge, QgsMapCanvas
 from qgis.PyQt.QtCore import QObject, pyqtSignal
 from qgis.PyQt.QtGui import QFont, QFontDatabase
 from qgis.PyQt.QtWidgets import QMainWindow
@@ -110,9 +110,4 @@ def fleet(qgis_app, monkeypatch):
     manager = FleetMapManager(fleet, None)
     yield fleet, manager
     manager.cleanup()
-    # The plugin's unload takes the track lines off the canvas; do the same here.
-    scene = qgis.utils.iface.mapCanvas().scene()
-    for item in scene.items():
-        if isinstance(item, QgsRubberBand):
-            scene.removeItem(item)
     window.close()
