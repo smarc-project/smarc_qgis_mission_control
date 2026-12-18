@@ -57,6 +57,9 @@ class MissionControlDockWidget(QgsDockWidget):
         self.ui.tabFleetControl.abortTasksRequested.connect(
             self._fleetContext.mqtt.onAbortTasksSignal
         )
+        self.ui.tabFleetControl.taskSignalRequested.connect(
+            self._fleetContext.mqtt.onTaskSignal
+        )
         self.ui.tabFleetControl.skipTaskRequested.connect(
             self._fleetContext.mqtt.onSkipTaskSignal
         )

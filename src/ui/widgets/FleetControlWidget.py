@@ -5,7 +5,7 @@ from qgis.PyQt.QtWidgets import QFrame, QMessageBox, QWidget
 
 from ...context.FleetState import FleetState
 from ...domain.missionplan import MissionPlan
-from ...domain.waraps import WaraPsExecutingTask, tasksBlockingPlan
+from ...domain.waraps import TaskSignal, WaraPsExecutingTask, tasksBlockingPlan
 from ..generated.FleetControlWidgetUi import Ui_FleetControlWidget
 from .VehicleCardWidget import VehicleCardWidget
 
@@ -26,6 +26,8 @@ class FleetControlWidget(QFrame):
     continueRequested = pyqtSignal(set)
     abortMissionRequested = pyqtSignal(set)
     abortTasksRequested = pyqtSignal(dict) # dict[str, list[UUID]]: vehicleTopic → tasks to abort
+    # vehicleTopic, one of its executing tasks, the signal chosen from that task's row.
+    taskSignalRequested = pyqtSignal(str, WaraPsExecutingTask, TaskSignal)
     emergencyRequested = pyqtSignal(set)
     resetEmergencyRequested = pyqtSignal(set)
     clearTracksRequested = pyqtSignal()
@@ -373,6 +375,9 @@ class FleetControlWidget(QFrame):
         card.toggled.connect(lambda v: self.onVehicleToggled(vehicle, v))
         card.collapsedChanged.connect(
             lambda v: self.onVehicleCollapsedChanged(vehicle, v)
+        )
+        card.taskSignalRequested.connect(
+            lambda task, signal: self.taskSignalRequested.emit(vehicle, task, signal)
         )
 
         # lookAt connection

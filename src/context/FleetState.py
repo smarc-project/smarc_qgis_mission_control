@@ -8,7 +8,7 @@ from qgis.PyQt.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
 from qgis.PyQt.QtGui import QColor
 
 from ..domain.vehicle import HealthMarker
-from ..domain.waraps import WaraPsExecutingTask
+from ..domain.waraps import WaraPsAvailableTask, WaraPsExecutingTask
 from .MqttService import (
     MqttService,
     VehicleHeartbeatEvent,
@@ -37,6 +37,7 @@ class VehicleState:
     healthHeard: float = 0.0
 
     executingTasks: list[WaraPsExecutingTask] | None = None
+    availableTasks: list[WaraPsAvailableTask] = field(default_factory=list)
 
     # Internal use parameters
     mapColor: QColor = field(default_factory =
@@ -198,6 +199,7 @@ class FleetState(QObject):
 
         state = self._vehicles[event.vehicleTopic]
 
-        if event.tasksExecuting != state.executingTasks:
+        if (event.tasksExecuting, event.tasksAvailable) != (state.executingTasks, state.availableTasks):
             state.executingTasks = event.tasksExecuting
+            state.availableTasks = event.tasksAvailable
             self.vehicleUpdated.emit(event.vehicleTopic)

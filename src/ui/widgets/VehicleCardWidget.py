@@ -1,21 +1,42 @@
 from qgis.core import QgsApplication
 
-from qgis.PyQt.QtCore import QSignalBlocker, QSize, Qt, pyqtSignal, pyqtSlot
+from qgis.PyQt.QtCore import QPoint, QSignalBlocker, QSize, Qt, pyqtSignal, pyqtSlot
 from qgis.PyQt.QtGui import QMovie
-from qgis.PyQt.QtWidgets import QHeaderView, QWidget
+from qgis.PyQt.QtWidgets import QHeaderView, QMenu, QWidget
 
 from ...context.FleetState import VehicleState
 from ...domain.vehicle import vehicleName
-from ...domain.waraps import WaraPsExecutingTask
+from ...domain.waraps import (
+    PAUSED_STATUS,
+    SIGNAL_WORDS,
+    STOPPING_STATUSES,
+    TaskSignal,
+    WaraPsAvailableTask,
+    WaraPsExecutingTask,
+    signalsFor,
+)
 from ...model.SchemaBasedModel import SchemaBasedModel
 from ..generated.VehicleCardWidgetUi import Ui_VehicleCardWidget
 from .VehicleHealthBanner import VehicleHealthBanner
+
+# What a stop does to the task, after the signal's word in its menu entry.
+SIGNAL_MENU_HINT = {
+    TaskSignal.ENOUGH: " (end as finished)",
+    TaskSignal.ABORT: " (end as failed)",
+}
+# What a stop does to the mission a task belongs to: abort fails it, enough counts the task as finished.
+SIGNAL_MENU_TOOLTIP = {
+    TaskSignal.ENOUGH: "Ends the task as finished. In a mission the task counts as finished, and the mission carries on as if it had.",
+    TaskSignal.ABORT: "Ends the task as failed. A task of a mission fails its whole mission.",
+}
 
 
 class VehicleCardWidget(QWidget):
     toggled = pyqtSignal(bool)
     collapsedChanged = pyqtSignal(bool)
     lookAtRequested = pyqtSignal(str)
+    # The operator chose a signal for one executing task from its row's menu.
+    taskSignalRequested = pyqtSignal(WaraPsExecutingTask, TaskSignal)
 
     _checked: bool = False
     _collapsed: bool = False
@@ -35,6 +56,8 @@ class VehicleCardWidget(QWidget):
 
         self.setName(vehicleName(name))
         self._name = name
+        # The signals each task's server takes, from the last updateState.
+        self._availableTasks: list[WaraPsAvailableTask] = []
         # Empty until the vehicle's mode is known; see updateState.
         self.ui.modeLabel.setText('')
 
@@ -50,6 +73,10 @@ class VehicleCardWidget(QWidget):
         )
         self.ui.taskList.setModel(self._taskListModel)
         # TODO
+
+        self.ui.taskList.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.ui.taskList.customContextMenuRequested.connect(self.showTaskMenu)
+        self.ui.taskList.setToolTip("Right-click a task to pause, continue, abort or call it enough")
 
         # Collapse/expand the body contents
         self.ui.collapseExpandButton.clicked.connect(self.toggleCollapsed)
@@ -149,6 +176,7 @@ class VehicleCardWidget(QWidget):
 
         self._taskListModel.setItems(state.executingTasks)
         self._healthBanner.showHealth(state.health)
+        self._availableTasks = state.availableTasks
 
         if state.executingTasks is not None:
             if len(state.executingTasks):
@@ -157,6 +185,37 @@ class VehicleCardWidget(QWidget):
                 self.ui.statusLabel.setText('Idle')
         else:
             self.ui.statusLabel.setText('Other')
+
+    @pyqtSlot(QPoint)
+    def showTaskMenu(self, pos: QPoint) -> None:
+        index = self.ui.taskList.indexAt(pos)
+        if not index.isValid():
+            return
+        task: WaraPsExecutingTask = self._taskListModel.item(index.row())
+        menu = QMenu(self.ui.taskList)
+        menu.setToolTipsVisible(True)
+        signals = signalsFor(task, self._availableTasks)
+        if not signals:
+            # Say why the menu is empty instead of showing nothing on a right-click.
+            menu.addAction(f"{task.type} takes no signals").setEnabled(False)
+        # The officer answers ok to a pause of a paused task or a continue of a running
+        # one and changes nothing, so those are greyed out, and so is all of it while the
+        # task is being stopped.
+        paused = task.status == PAUSED_STATUS
+        stopping = task.status in STOPPING_STATUSES
+        for signal in signals:
+            action = menu.addAction(
+                SIGNAL_WORDS[signal] + SIGNAL_MENU_HINT.get(signal, ""),
+                lambda checked=False, signal=signal: self.taskSignalRequested.emit(task, signal),
+            )
+            action.setToolTip(SIGNAL_MENU_TOOLTIP.get(signal, ""))
+            if stopping:
+                action.setEnabled(False)
+            elif signal == TaskSignal.PAUSE:
+                action.setEnabled(not paused)
+            elif signal == TaskSignal.CONTINUE:
+                action.setEnabled(paused)
+        menu.exec(self.ui.taskList.viewport().mapToGlobal(pos))
 
     @pyqtSlot()
     def onHeartbeat(self):
