@@ -88,13 +88,20 @@ def test_the_button_is_unchecked_when_the_layer_being_edited_is_deleted(
     assert other.layerBridge.waypointLayer.isEditable()
 
 
-def test_the_button_is_unchecked_when_another_mission_becomes_active(
+def test_another_mission_cannot_become_active_while_one_is_being_edited(
     dock: MissionControlDockWidget,
     missionContext: MissionContext,
 ) -> None:
+    # Only a stop through the button asks whether to commit or discard the pending edits.
     button = dock.ui.buttonEditMissionPlan
+    doc = missionContext.activeDocument()
     button.click()
+    doc.addGroup(GroupKind.SEQ)
 
-    missionContext.changeActiveMission(dock.ui.missionPlanComboBox.itemData(0))
+    with pytest.raises(RuntimeError, match="Stop editing"):
+        missionContext.changeActiveMission(dock.ui.missionPlanComboBox.itemData(0))
 
-    assert not button.isChecked()
+    assert missionContext.activeDocument() is doc
+    assert button.isChecked()
+    assert doc.layerBridge.waypointLayer.isEditable()
+    assert doc.isModified()

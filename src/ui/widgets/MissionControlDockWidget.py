@@ -121,7 +121,7 @@ class MissionControlDockWidget(QgsDockWidget):
         )
 
         # Clicks only: the button's checked state follows editModeChanged, and edit mode
-        # also ends without it (the layer is deleted, another mission becomes active).
+        # also ends without it (the layer is deleted).
         self.ui.buttonEditMissionPlan.clicked.connect(
             self.onEditMissionPlanButtonClicked
         )

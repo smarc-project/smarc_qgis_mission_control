@@ -168,6 +168,14 @@ class MissionContext(QObject):
 
     @pyqtSlot(UUID)
     def changeActiveMission(self, planUuid: UUID):
+        doc = self.activeDocument()
+        if doc is not None and doc.layerBridge.waypointLayer.isEditable():
+            # The dock locks the mission list while editing. Ending edit mode here would
+            # commit or drop the pending edits without the prompt the edit button shows.
+            raise RuntimeError(
+                f'Stop editing mission "{doc.path.stem}" before switching to another one.'
+            )
+
         assert(planUuid in self._missionDocuments)
         self._activeDocument = planUuid
 
