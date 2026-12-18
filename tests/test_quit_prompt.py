@@ -3,7 +3,6 @@ from collections.abc import Iterator
 import pytest
 import qgis.utils
 from qgis.core import QgsApplication, QgsProject, QgsVectorLayer
-from qgis.gui import QgsRubberBand
 
 from qgis.PyQt.QtCore import QObject, pyqtSignal
 from qgis.PyQt.QtWidgets import QMainWindow
@@ -114,9 +113,4 @@ def test_live_vehicles_leave_an_untouched_project_clean(
         assert not project.isDirty()
     finally:
         manager.cleanup()
-        # The plugin's unload takes the track lines off the canvas; do the same here.
-        scene = qgis.utils.iface.mapCanvas().scene()
-        for item in scene.items():
-            if isinstance(item, QgsRubberBand):
-                scene.removeItem(item)
         window.close()
