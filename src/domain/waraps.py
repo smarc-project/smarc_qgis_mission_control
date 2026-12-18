@@ -12,7 +12,7 @@ class TaskSignal(StrEnum):
     """The WARA-PS signals a signal-task can carry to one executing task."""
     PAUSE = "$pause"
     CONTINUE = "$continue"
-    # Ends the task as finished. A leaf of a mission ends its whole mission with it.
+    # Ends the task as finished. A leaf of a mission counts as finished, and its mission carries on as if it had.
     ENOUGH = "$enough"
     # Ends the task as failed. A leaf of a mission fails its whole mission with it.
     ABORT = "$abort"

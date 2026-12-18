@@ -213,8 +213,8 @@ def test_a_task_being_stopped_takes_no_more_signals(fleet, status: str):
     assert [action.isEnabled() for action in menu.actions()] == [False] * 4
 
 
-def test_the_stops_say_they_end_the_tasks_mission(fleet):
+def test_the_stops_say_what_they_do_to_the_tasks_mission(fleet):
     tips = {action.text(): action.toolTip() for action in _rightClickRow(fleet.card, 1).actions()}
 
     assert "whole mission" in tips["Abort (end as failed)"]
-    assert "whole mission" in tips["Enough (end as finished)"]
+    assert "carries on" in tips["Enough (end as finished)"]

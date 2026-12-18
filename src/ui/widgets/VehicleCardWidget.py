@@ -24,9 +24,9 @@ SIGNAL_MENU_HINT = {
     TaskSignal.ENOUGH: " (end as finished)",
     TaskSignal.ABORT: " (end as failed)",
 }
-# What a stop does beyond the task: the officer ends the mission a task belongs to with it.
+# What a stop does to the mission a task belongs to: abort fails it, enough counts the task as finished.
 SIGNAL_MENU_TOOLTIP = {
-    TaskSignal.ENOUGH: "Ends the task as finished. A task of a mission ends its whole mission.",
+    TaskSignal.ENOUGH: "Ends the task as finished. In a mission the task counts as finished, and the mission carries on as if it had.",
     TaskSignal.ABORT: "Ends the task as failed. A task of a mission fails its whole mission.",
 }
 
