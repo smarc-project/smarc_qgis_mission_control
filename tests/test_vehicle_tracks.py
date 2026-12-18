@@ -184,3 +184,34 @@ def test_track_restarts_cleanly_after_clear(fleet):
 
     assert _track(manager, SAM) == [(8.0, False), (9.0, True)]
     assert _lineVertices(manager, SAM) == 2
+
+
+def _shown(manager, topic):
+    return manager._vehicleGroup(topic).itemVisibilityChecked()
+
+
+@pytest.mark.parametrize("how", ["project new", "project open", "layer removed"])
+def test_an_unchecked_vehicle_stays_unchecked_when_its_group_is_made_again(
+    qgis_app, fleet, tmp_path, how
+):
+    states, manager = fleet
+    project = QgsProject.instance()
+    states.move(SAM, 0.0, 59.0)
+    states.move(LOLO, 10.0, 58.0)
+    manager.onShowOnMapChanged(SAM, False)
+
+    if how == "project new":
+        project.clear()
+    elif how == "project open":
+        saved = str(tmp_path / "saved.qgz")
+        assert project.write(saved)
+        project.clear()
+        assert project.read(saved)
+    else:
+        project.removeMapLayer(manager._vehicles[SAM].positionLayer.id())
+    qgis_app.processEvents()
+    states.move(SAM, 1.0, 59.0)
+    states.move(LOLO, 11.0, 58.0)
+
+    assert not _shown(manager, SAM)
+    assert _shown(manager, LOLO)
