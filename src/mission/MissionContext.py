@@ -64,6 +64,11 @@ class MissionContext(QObject):
         self._userNodesCheck.timeout.connect(self._moveUserNodesOutOfMissionGroups)
         QgsProject.instance().layerTreeRoot().addedChildren.connect(self._onLayerTreeNodesAdded)
 
+        # Enabling or reloading the plugin over a project saved with mission layers reads
+        # no project, so strip them here too. No mission is open yet, so every mission
+        # layer here is a saved one.
+        self._removeSavedMissionLayers()
+
     @pyqtSlot(QgsLayerTreeNode, int, int)
     def _onLayerTreeNodesAdded(self, parent: QgsLayerTreeNode, indexFrom: int,
                                indexTo: int) -> None:
@@ -265,8 +270,11 @@ class MissionContext(QObject):
     @pyqtSlot(QDomDocument)
     def _onProjectRead(self, _document: QDomDocument) -> None:
         # Reading a project clears the old one first, which closed every mission, so the
-        # mission layers and groups here are only the saved ones, empty. A layer the user
-        # put in a mission's group moves out with the same note as on a load.
+        # mission layers and groups here are only the saved ones, empty.
+        self._removeSavedMissionLayers()
+
+    def _removeSavedMissionLayers(self) -> None:
+        # A layer the user put in a mission's group moves out with the same note as on a load.
         with keepProjectDirtyFlag():
             self._moveUserNodesOutOfMissionGroups()
             removeSavedMissionLayers()

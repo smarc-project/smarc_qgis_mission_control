@@ -31,6 +31,8 @@ from src.mission.MissionLayers import (
     MISSION_GROUP_PROPERTY,
     MISSION_LAYER_PROPERTY,
     SMARC_GROUP_PROPERTY,
+    addMissionGroup,
+    addMissionLayer,
     findMissionGroup,
     findSmarcGroup,
 )
@@ -412,4 +414,40 @@ def test_quitting_does_not_ask_about_the_mission_layers(iface, tmp_path: Path):
     assert sorted(layer.name() for layer in missionLayers) == ["Areas", "Tracks", "Waypoints"]
     for layer in missionLayers:
         assert layer.customProperty("skipMemoryLayersCheck")
+    context.cleanup()
+
+
+def _leftoversOfASavedMission() -> None:
+    """What a project saved with a mission open brings back while the plugin is off: the
+    mission's group with its empty layers, and a layer the user had put in that group."""
+    group = addMissionGroup(uuid4())
+    for name in ("Waypoints", "Tracks", "Areas"):
+        addMissionLayer(group, QgsVectorLayer("point?crs=epsg:4326", name, "memory"))
+    userLayer = _userLayer()
+    QgsProject.instance().addMapLayer(userLayer, False)
+    group.addLayer(userLayer)
+
+
+def test_enabling_the_plugin_over_a_saved_project_drops_its_mission_layers(iface):
+    _leftoversOfASavedMission()
+    QgsProject.instance().setDirty(False)
+
+    context = MissionContext()
+
+    project = QgsProject.instance()
+    assert _missionLayers() == []
+    assert findSmarcGroup() is None
+    assert _namesIn(project.layerTreeRoot()) == ["my notes"]
+    assert not project.isDirty()
+    context.cleanup()
+
+
+def test_enabling_the_plugin_leaves_a_changed_project_changed(iface):
+    _leftoversOfASavedMission()
+    QgsProject.instance().setDirty(True)
+
+    context = MissionContext()
+
+    assert _missionLayers() == []
+    assert QgsProject.instance().isDirty()
     context.cleanup()
