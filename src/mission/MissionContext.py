@@ -181,22 +181,16 @@ class MissionContext(QObject):
     def saveActiveMissionAs(self, path: str | Path) -> bool:
         """Write the active mission to the file at path, which it is saved to from then on.
 
+        A mission being edited is written with its edits, which are then committed, so the
+        old file never gets them.
+
         Returns False when nothing was written: no mission is open, or the message bar says
-        why. The mission then stays with its old file.
+        why. The mission then stays with its old file, still being edited if it was.
         """
         doc = self.activeDocument()
         if doc is None:
             return False
         p = Path(path)
-        # QGIS's own Toggle Editing starts editing without our edit button, so the file
-        # buttons can be on while the plan holds edits that were not committed.
-        if doc.layerBridge.waypointLayer.isEditable():
-            iface.messageBar().pushWarning(
-                None,
-                f'Mission "{doc.path.stem}" is being edited. '
-                'Commit or discard the edits, then save it as a new file.',
-            )
-            return False
         # Two open missions on one file would each overwrite the other's commits.
         if any(other is not doc and other.path.resolve() == p.resolve()
                for other in self._missionDocuments.values()):
@@ -204,9 +198,14 @@ class MissionContext(QObject):
                 None, f'Mission "{p.stem}" is open from {p}, so it was not overwritten.'
             )
             return False
+        # The plan follows the layer's edits as they are made, so it already holds the
+        # ones not yet committed.
         if not self._writeMissionFile(doc.plan, p, _WRITE_ELSEWHERE):
             return False
         doc.path = p
+        if doc.layerBridge.waypointLayer.isEditable():
+            # doc.path already names the new file, so the commit's own write goes there too.
+            doc.stopEditing(commit = True)
         return True
 
     def _writeMissionFile(self, plan: MissionPlan, path: Path, failureHint: str) -> bool:

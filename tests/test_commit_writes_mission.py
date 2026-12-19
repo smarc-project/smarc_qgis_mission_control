@@ -138,17 +138,36 @@ def warnings(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return messages
 
 
-def test_saving_as_while_editing_from_qgis_writes_nothing(context, tmp_path: Path, warnings):
-    doc = _open(context, _missionFile(tmp_path))
-    # QGIS's Toggle Editing: edit mode without our edit button turning the file buttons off.
-    doc.layerBridge.waypointLayer.startEditing()
-    doc.addGroup(GroupKind.CONC)
+def test_saving_as_while_editing_writes_the_edits_to_the_new_file_only(context, tmp_path: Path):
+    path = _missionFile(tmp_path)
+    before = path.read_text()
+    doc = _open(context, path)
+    _addGroup(doc)
     copy = tmp_path / "survey-2.json"
 
-    assert not context.saveActiveMissionAs(copy)
+    assert context.saveActiveMissionAs(copy)
 
-    assert not copy.exists()
-    assert len(warnings) == 1
+    assert _groupsInFile(copy) == 1
+    assert path.read_text() == before
+    assert doc.path == copy
+    assert not doc.layerBridge.waypointLayer.isEditable()
+
+
+def test_saving_as_while_editing_that_fails_keeps_editing(
+    context, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    bar = SimpleNamespace(pushCritical=lambda title, text: None)
+    monkeypatch.setattr(context_module.iface, "messageBar", lambda: bar, raising=False)
+    path = _missionFile(tmp_path)
+    before = path.read_text()
+    doc = _open(context, path)
+    _addGroup(doc)
+
+    assert not context.saveActiveMissionAs(tmp_path / "missing-folder" / "survey.json")
+
+    assert doc.path == path
+    assert doc.isModified()
+    assert path.read_text() == before
     doc.stopEditing(commit=False)
 
 

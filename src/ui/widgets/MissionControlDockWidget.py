@@ -227,6 +227,7 @@ class MissionControlDockWidget(QgsDockWidget):
                 box.setText("Commit changes to mission plan?")
 
                 commitButton = box.addButton("Commit", QMessageBox.AcceptRole)
+                saveAsButton = box.addButton("Save As…", QMessageBox.ActionRole)
                 discardButton = box.addButton(QMessageBox.Discard)
                 cancelButton = box.addButton(QMessageBox.Cancel)
 
@@ -239,6 +240,11 @@ class MissionControlDockWidget(QgsDockWidget):
                     doc.stopEditing(commit = True)
                 elif reply is discardButton:
                     doc.stopEditing(commit = False)
+                elif reply is saveAsButton:
+                    # Saving as commits the edits into the new file and ends editing. A
+                    # cancelled dialog or a failed write leaves the mission in edit mode.
+                    if not self.onSaveMissionPlanAs():
+                        self.ui.buttonEditMissionPlan.setChecked(True)
                 else:
                     # User changed their mind. The mission is still in edit mode, so no
                     # editModeChanged comes to check the button again.
@@ -335,16 +341,18 @@ class MissionControlDockWidget(QgsDockWidget):
         return dialog
 
     @pyqtSlot()
-    def onSaveMissionPlanAs(self) -> None:
+    def onSaveMissionPlanAs(self) -> bool:
+        """Ask for a file and save the active mission as it. Return whether it was saved."""
         doc = self._missionContext.activeDocument()
         if doc is None:
-            return
+            return False
         dialog = self._missionSaveDialog("Save Mission Plan As")
         dialog.selectFile(str(doc.path))
         if dialog.exec() != QDialog.Accepted:
-            return
+            return False
         if not self._missionContext.saveActiveMissionAs(dialog.selectedFiles()[0]):
-            return
+            return False
         box = self.ui.missionPlanComboBox
         box.setItemText(box.findData(doc.plan.uuid), doc.path.stem)
         iface.messageBar().pushSuccess(None, f'Mission plan saved as "{doc.path.name}"')
+        return True
