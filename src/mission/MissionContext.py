@@ -7,15 +7,20 @@ from qgis.utils import iface
 
 from qgis.PyQt import sip
 from qgis.PyQt.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
+from qgis.PyQt.QtXml import QDomDocument
 
 from ..domain.missionplan import GroupKind, MissionPlan
 from ..domain.tasks import PendingWaypointTask
 from ..domain.taskspatial import iterTaskWaypoints
+from ..projectdirty import keepProjectDirtyFlag
 from .MissionDocument import MissionDocument
-from .MissionLayers import moveUserNodesOutOfMissionGroups
+from .MissionLayers import moveUserNodesOutOfMissionGroups, removeSavedMissionLayers
 from .MissionMapManager import MissionMapManager
 
 __all__ = ["MissionContext"]
+
+# For a mission that is open: its plan keeps the changes the file did not get.
+_WRITE_ELSEWHERE = "Use Save As to write it somewhere else."
 
 class MissionContext(QObject):
     missionLoaded = pyqtSignal(MissionDocument)
@@ -54,12 +59,18 @@ class MissionContext(QObject):
         self.mapManager = MissionMapManager(self)
         self.mapManager.initialWaypointPicked.connect(self.onInitialWaypointPicked)
         QgsProject.instance().cleared.connect(self._closeEveryMission)
+        QgsProject.instance().readProject.connect(self._onProjectRead)
 
         self._userNodesCheck = QTimer(self)
         self._userNodesCheck.setSingleShot(True)
         self._userNodesCheck.setInterval(0)
         self._userNodesCheck.timeout.connect(self._moveUserNodesOutOfMissionGroups)
         QgsProject.instance().layerTreeRoot().addedChildren.connect(self._onLayerTreeNodesAdded)
+
+        # Enabling or reloading the plugin over a project saved with mission layers reads
+        # no project, so strip them here too. No mission is open yet, so every mission
+        # layer here is a saved one.
+        self._removeSavedMissionLayers()
 
     @pyqtSlot(QgsLayerTreeNode, int, int)
     def _onLayerTreeNodesAdded(self, parent: QgsLayerTreeNode, indexFrom: int,
@@ -118,8 +129,8 @@ class MissionContext(QObject):
             name = GroupKind.SEQ.value,
             description = description
         )
-        with p.open('w') as fp:
-            json.dump(plan.toJson(), fp, indent = 4)
+        if not self._writeMissionFile(plan, p, failureHint=''):
+            return
 
         self.loadMissionFromFile(p)
 
@@ -143,28 +154,76 @@ class MissionContext(QObject):
                 self.changeActiveMission(plan.uuid)
             return False
 
-        doc = MissionDocument(plan, p, self)
-        self._missionDocuments[plan.uuid] = doc
-        # willBeDeleted runs inside QGIS deleting the layer. Close on the next turn,
-        # once that deletion has finished.
-        doc.layerBridge.beforeWaypointLayerDeleted.connect(
-            lambda doc=doc: QTimer.singleShot(0, lambda: self._closeMission(doc))
-        )
+        # The mission's layers are not project content (they are dropped from a saved
+        # project), so opening one leaves the project as unchanged as it was.
+        with keepProjectDirtyFlag():
+            doc = MissionDocument(plan, p, self)
+            self._missionDocuments[plan.uuid] = doc
+            # willBeDeleted runs inside QGIS deleting the layer. Close on the next turn,
+            # once that deletion has finished.
+            doc.layerBridge.beforeWaypointLayerDeleted.connect(
+                lambda doc=doc: QTimer.singleShot(0, lambda: self._closeMission(doc))
+            )
+            # Commit is the save: the file follows every commit, also one from QGIS's
+            # own Save Layer Edits, which never goes through our edit button. The commit
+            # has gone through when this runs, so nothing asks about these edits again.
+            doc.layerBridge.waypointLayer.afterCommitChanges.connect(
+                lambda doc=doc: self._writeMissionFile(doc.plan, doc.path, _WRITE_ELSEWHERE)
+            )
 
-        if len(self._missionDocuments) == 1:
-            # First mission plan
-            self.firstMissionLoaded.emit(doc)
+            if len(self._missionDocuments) == 1:
+                # First mission plan
+                self.firstMissionLoaded.emit(doc)
 
-        self.missionLoaded.emit(doc)
+            self.missionLoaded.emit(doc)
         return True
 
-    def saveMission(self):
+    def saveActiveMissionAs(self, path: str | Path) -> bool:
+        """Write the active mission to the file at path, which it is saved to from then on.
+
+        A mission being edited is written with its edits, which are then committed, so the
+        old file never gets them.
+
+        Returns False when nothing was written: no mission is open, or the message bar says
+        why. The mission then stays with its old file, still being edited if it was.
+        """
         doc = self.activeDocument()
         if doc is None:
-            return
+            return False
+        p = Path(path)
+        # Two open missions on one file would each overwrite the other's commits.
+        if any(other is not doc and other.path.resolve() == p.resolve()
+               for other in self._missionDocuments.values()):
+            iface.messageBar().pushWarning(
+                None, f'Mission "{p.stem}" is open from {p}, so it was not overwritten.'
+            )
+            return False
+        # The plan follows the layer's edits as they are made, so it already holds the
+        # ones not yet committed.
+        if not self._writeMissionFile(doc.plan, p, _WRITE_ELSEWHERE):
+            return False
+        doc.path = p
+        if doc.layerBridge.waypointLayer.isEditable():
+            # doc.path already names the new file, so the commit's own write goes there too.
+            doc.stopEditing(commit = True)
+        return True
 
-        with doc.path.open('w') as fp:
-            json.dump(doc.plan.toJson(), fp, indent = 4)
+    def _writeMissionFile(self, plan: MissionPlan, path: Path, failureHint: str) -> bool:
+        """Write plan as JSON to path.
+
+        Return False when the file could not be written, after the message bar shows why,
+        followed by failureHint (what the user can do about it).
+        """
+        # Serialised before the file is opened, so a plan that fails to serialise does not
+        # leave the file emptied.
+        text = json.dumps(plan.toJson(), indent = 4)
+        try:
+            path.write_text(text)
+        except OSError as error:
+            reason = f'Mission "{path.stem}" was not written to {path}: {error.strerror}.'
+            iface.messageBar().pushCritical(None, f'{reason} {failureHint}' if failureHint else reason)
+            return False
+        return True
 
     @pyqtSlot(UUID)
     def changeActiveMission(self, planUuid: UUID):
@@ -259,8 +318,21 @@ class MissionContext(QObject):
         for doc in list(self._missionDocuments.values()):
             self._closeMission(doc)
 
+    @pyqtSlot(QDomDocument)
+    def _onProjectRead(self, _document: QDomDocument) -> None:
+        # Reading a project clears the old one first, which closed every mission, so the
+        # mission layers and groups here are only the saved ones, empty.
+        self._removeSavedMissionLayers()
+
+    def _removeSavedMissionLayers(self) -> None:
+        # A layer the user put in a mission's group moves out with the same note as on a load.
+        with keepProjectDirtyFlag():
+            self._moveUserNodesOutOfMissionGroups()
+            removeSavedMissionLayers()
+
     def cleanup(self) -> None:
         QgsProject.instance().cleared.disconnect(self._closeEveryMission)
+        QgsProject.instance().readProject.disconnect(self._onProjectRead)
         QgsProject.instance().layerTreeRoot().addedChildren.disconnect(self._onLayerTreeNodesAdded)
         self._userNodesCheck.stop()
         # Closing removes the missions' groups with everything in them
