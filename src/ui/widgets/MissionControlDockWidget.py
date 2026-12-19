@@ -113,9 +113,6 @@ class MissionControlDockWidget(QgsDockWidget):
         self.ui.buttonOpenMissionPlan.setIcon(
             QgsApplication.getThemeIcon("mActionFileOpen.svg")
         )
-        self.ui.buttonSaveMissionPlan.setIcon(
-            QgsApplication.getThemeIcon("mActionFileSave.svg")
-        )
         self.ui.buttonSaveMissionPlanAs.setIcon(
             QgsApplication.getThemeIcon("mActionFileSaveAs.svg")
         )
@@ -129,9 +126,7 @@ class MissionControlDockWidget(QgsDockWidget):
 
         self.ui.buttonNewMissionPlan.clicked.connect(self.onNewMissionPlan)
         self.ui.buttonOpenMissionPlan.clicked.connect(self.onOpenMissionPlan)
-        self.ui.buttonSaveMissionPlan.clicked.connect(self.onSaveMissionPlan)
-        # No action yet, so it is not on the bar.
-        self.ui.buttonSaveMissionPlanAs.hide()
+        self.ui.buttonSaveMissionPlanAs.clicked.connect(self.onSaveMissionPlanAs)
 
         # The placeholder text does not paint once the box is disabled, so the
         # empty state is a real row. It has no mission uuid.
@@ -169,8 +164,7 @@ class MissionControlDockWidget(QgsDockWidget):
         # Enable controls that require at least one mission plan to be loaded
         self.ui.missionPlanComboBox.setEnabled(True)
         self.ui.buttonEditMissionPlan.setEnabled(True)
-        self.ui.buttonSaveMissionPlan.setEnabled(True)
-        # self.ui.buttonSaveMissionPlanAs.setEnabled(True)
+        self.ui.buttonSaveMissionPlanAs.setEnabled(True)
 
     @pyqtSlot(MissionDocument)
     def onMissionClosed(self, doc: MissionDocument) -> None:
@@ -186,7 +180,7 @@ class MissionControlDockWidget(QgsDockWidget):
             box.setCurrentIndex(0)
             box.setEnabled(False)
             self.ui.buttonEditMissionPlan.setEnabled(False)
-            self.ui.buttonSaveMissionPlan.setEnabled(False)
+            self.ui.buttonSaveMissionPlanAs.setEnabled(False)
             self.ui.buttonEditMissionPlan.setChecked(False)
             self.ui.tabMissionPlan.clearMission()
         else:
@@ -262,11 +256,7 @@ class MissionControlDockWidget(QgsDockWidget):
 
     @pyqtSlot()
     def onNewMissionPlan(self):
-        dialog = QFileDialog(self, "New Mission Plan")
-        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
-        dialog.setDefaultSuffix(".json")
-        dialog.setMimeTypeFilters(["application/json", "application/octet-stream"])
-        dialog.setModal(True)
+        dialog = self._missionSaveDialog("New Mission Plan")
         if dialog.exec() != QDialog.Accepted:
             return
 
@@ -336,7 +326,25 @@ class MissionControlDockWidget(QgsDockWidget):
         vehicleName = vehicleTopic.split('/')[-1]
         iface.messageBar().pushWarning(None, f"{vehicleName}'s {failedWhat} failed: {reason}")
 
+    def _missionSaveDialog(self, title: str) -> QFileDialog:
+        dialog = QFileDialog(self, title)
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setDefaultSuffix(".json")
+        dialog.setMimeTypeFilters(["application/json", "application/octet-stream"])
+        dialog.setModal(True)
+        return dialog
+
     @pyqtSlot()
-    def onSaveMissionPlan(self):
-        self._missionContext.saveMission()
-        iface.messageBar().pushSuccess(None, "Mission plan saved")
+    def onSaveMissionPlanAs(self) -> None:
+        doc = self._missionContext.activeDocument()
+        if doc is None:
+            return
+        dialog = self._missionSaveDialog("Save Mission Plan As")
+        dialog.selectFile(str(doc.path))
+        if dialog.exec() != QDialog.Accepted:
+            return
+        if not self._missionContext.saveActiveMissionAs(dialog.selectedFiles()[0]):
+            return
+        box = self.ui.missionPlanComboBox
+        box.setItemText(box.findData(doc.plan.uuid), doc.path.stem)
+        iface.messageBar().pushSuccess(None, f'Mission plan saved as "{doc.path.name}"')

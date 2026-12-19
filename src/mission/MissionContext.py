@@ -19,6 +19,9 @@ from .MissionMapManager import MissionMapManager
 
 __all__ = ["MissionContext"]
 
+# For a mission that is open: its plan keeps the changes the file did not get.
+_WRITE_ELSEWHERE = "Use Save As to write it somewhere else."
+
 class MissionContext(QObject):
     missionLoaded = pyqtSignal(MissionDocument)
     firstMissionLoaded = pyqtSignal(MissionDocument)
@@ -126,8 +129,8 @@ class MissionContext(QObject):
             name = GroupKind.SEQ.value,
             description = description
         )
-        with p.open('w') as fp:
-            json.dump(plan.toJson(), fp, indent = 4)
+        if not self._writeMissionFile(plan, p, failureHint=''):
+            return
 
         self.loadMissionFromFile(p)
 
@@ -151,28 +154,77 @@ class MissionContext(QObject):
                 self.changeActiveMission(plan.uuid)
             return False
 
-        doc = MissionDocument(plan, p, self)
-        self._missionDocuments[plan.uuid] = doc
-        # willBeDeleted runs inside QGIS deleting the layer. Close on the next turn,
-        # once that deletion has finished.
-        doc.layerBridge.beforeWaypointLayerDeleted.connect(
-            lambda doc=doc: QTimer.singleShot(0, lambda: self._closeMission(doc))
-        )
+        # The mission's layers are not project content (they are dropped from a saved
+        # project), so opening one leaves the project as unchanged as it was.
+        with keepProjectDirtyFlag():
+            doc = MissionDocument(plan, p, self)
+            self._missionDocuments[plan.uuid] = doc
+            # willBeDeleted runs inside QGIS deleting the layer. Close on the next turn,
+            # once that deletion has finished.
+            doc.layerBridge.beforeWaypointLayerDeleted.connect(
+                lambda doc=doc: QTimer.singleShot(0, lambda: self._closeMission(doc))
+            )
+            # Commit is the save: the file follows every commit, also one from QGIS's
+            # own Save Layer Edits, which never goes through our edit button. The commit
+            # has gone through when this runs, so nothing asks about these edits again.
+            doc.layerBridge.waypointLayer.afterCommitChanges.connect(
+                lambda doc=doc: self._writeMissionFile(doc.plan, doc.path, _WRITE_ELSEWHERE)
+            )
 
-        if len(self._missionDocuments) == 1:
-            # First mission plan
-            self.firstMissionLoaded.emit(doc)
+            if len(self._missionDocuments) == 1:
+                # First mission plan
+                self.firstMissionLoaded.emit(doc)
 
-        self.missionLoaded.emit(doc)
+            self.missionLoaded.emit(doc)
         return True
 
-    def saveMission(self):
+    def saveActiveMissionAs(self, path: str | Path) -> bool:
+        """Write the active mission to the file at path, which it is saved to from then on.
+
+        Returns False when nothing was written: no mission is open, or the message bar says
+        why. The mission then stays with its old file.
+        """
         doc = self.activeDocument()
         if doc is None:
-            return
+            return False
+        p = Path(path)
+        # QGIS's own Toggle Editing starts editing without our edit button, so the file
+        # buttons can be on while the plan holds edits that were not committed.
+        if doc.layerBridge.waypointLayer.isEditable():
+            iface.messageBar().pushWarning(
+                None,
+                f'Mission "{doc.path.stem}" is being edited. '
+                'Commit or discard the edits, then save it as a new file.',
+            )
+            return False
+        # Two open missions on one file would each overwrite the other's commits.
+        if any(other is not doc and other.path.resolve() == p.resolve()
+               for other in self._missionDocuments.values()):
+            iface.messageBar().pushWarning(
+                None, f'Mission "{p.stem}" is open from {p}, so it was not overwritten.'
+            )
+            return False
+        if not self._writeMissionFile(doc.plan, p, _WRITE_ELSEWHERE):
+            return False
+        doc.path = p
+        return True
 
-        with doc.path.open('w') as fp:
-            json.dump(doc.plan.toJson(), fp, indent = 4)
+    def _writeMissionFile(self, plan: MissionPlan, path: Path, failureHint: str) -> bool:
+        """Write plan as JSON to path.
+
+        Return False when the file could not be written, after the message bar shows why,
+        followed by failureHint (what the user can do about it).
+        """
+        # Serialised before the file is opened, so a plan that fails to serialise does not
+        # leave the file emptied.
+        text = json.dumps(plan.toJson(), indent = 4)
+        try:
+            path.write_text(text)
+        except OSError as error:
+            reason = f'Mission "{path.stem}" was not written to {path}: {error.strerror}.'
+            iface.messageBar().pushCritical(None, f'{reason} {failureHint}' if failureHint else reason)
+            return False
+        return True
 
     @pyqtSlot(UUID)
     def changeActiveMission(self, planUuid: UUID):
