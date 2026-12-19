@@ -19,6 +19,7 @@ __all__ = [
     "findSmarcGroup",
     "missionLayerIds",
     "moveUserNodesOutOfMissionGroups",
+    "removeSavedMissionLayers",
 ]
 
 # Marks a mission's layer group with its plan's uuid. The Layers panel moves a dragged
@@ -83,18 +84,20 @@ def _markGroupsSavedWithoutMarks(planUuid: UUID) -> None:
 def addMissionLayer(group: QgsLayerTreeGroup, layer: QgsMapLayer) -> None:
     """Mark `layer` as the plugin's, add it to the project and put it in `group`."""
     layer.setCustomProperty(MISSION_LAYER_PROPERTY, layer.id())
+    # A memory layer: QGIS would ask on quit whether to keep its features, and the plan
+    # file already keeps them. The vehicle and map object layers say the same.
+    layer.setCustomProperty('skipMemoryLayersCheck', 1)
     QgsProject.instance().addMapLayer(layer, False)
     group.addLayer(layer)
 
 
-def _isMissionLayer(node: QgsLayerTreeLayer) -> bool:
-    return (node.layer() is not None
-            and node.layer().customProperty(MISSION_LAYER_PROPERTY) == node.layerId())
+def _isMissionLayer(layer: QgsMapLayer | None) -> bool:
+    return layer is not None and layer.customProperty(MISSION_LAYER_PROPERTY) == layer.id()
 
 
 def missionLayerIds(group: QgsLayerTreeGroup) -> list[str]:
     """The ids of the plugin's own layers anywhere in `group`, not the user's."""
-    return [node.layerId() for node in group.findLayers() if _isMissionLayer(node)]
+    return [node.layerId() for node in group.findLayers() if _isMissionLayer(node.layer())]
 
 
 def findMissionGroup(planUuid: UUID) -> QgsLayerTreeGroup | None:
@@ -140,7 +143,7 @@ def _nextUserNode() -> tuple[QgsLayerTreeNode, QgsLayerTreeGroup] | None:
             if group is smarcGroup:
                 ours = any(node is missionGroup for missionGroup in missionGroups)
             else:
-                ours = isinstance(node, QgsLayerTreeLayer) and _isMissionLayer(node)
+                ours = isinstance(node, QgsLayerTreeLayer) and _isMissionLayer(node.layer())
             if ours:
                 continue
             outermost = group
@@ -180,3 +183,24 @@ def moveUserNodesOutOfMissionGroups() -> list[QgsLayerTreeNode]:
         node.parent().removeChildNode(node)
         moved.append(clone)
     return moved
+
+
+def removeSavedMissionLayers() -> None:
+    """Remove the mission layers and groups a saved project brought back.
+
+    Our layers are memory layers: a project saved with a mission open brings them back
+    empty, with no mission behind them, so nothing would ever clear them. The user's
+    layers and groups in our groups move out first and stay. Call it only when no mission
+    is open (after the project was cleared): it removes every mission layer, open
+    missions' included.
+    """
+    moveUserNodesOutOfMissionGroups()
+    project = QgsProject.instance()
+    project.removeMapLayers([
+        layer.id() for layer in project.mapLayers().values() if _isMissionLayer(layer)
+    ])
+    for group in _missionGroups():
+        group.parent().removeChildNode(group)
+    smarcGroup = findSmarcGroup()
+    if smarcGroup is not None:
+        smarcGroup.parent().removeChildNode(smarcGroup)

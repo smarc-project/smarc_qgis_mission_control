@@ -7,12 +7,14 @@ from qgis.utils import iface
 
 from qgis.PyQt import sip
 from qgis.PyQt.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
+from qgis.PyQt.QtXml import QDomDocument
 
 from ..domain.missionplan import GroupKind, MissionPlan
 from ..domain.tasks import PendingWaypointTask
 from ..domain.taskspatial import iterTaskWaypoints
+from ..projectdirty import keepProjectDirtyFlag
 from .MissionDocument import MissionDocument
-from .MissionLayers import moveUserNodesOutOfMissionGroups
+from .MissionLayers import moveUserNodesOutOfMissionGroups, removeSavedMissionLayers
 from .MissionMapManager import MissionMapManager
 
 __all__ = ["MissionContext"]
@@ -54,12 +56,18 @@ class MissionContext(QObject):
         self.mapManager = MissionMapManager(self)
         self.mapManager.initialWaypointPicked.connect(self.onInitialWaypointPicked)
         QgsProject.instance().cleared.connect(self._closeEveryMission)
+        QgsProject.instance().readProject.connect(self._onProjectRead)
 
         self._userNodesCheck = QTimer(self)
         self._userNodesCheck.setSingleShot(True)
         self._userNodesCheck.setInterval(0)
         self._userNodesCheck.timeout.connect(self._moveUserNodesOutOfMissionGroups)
         QgsProject.instance().layerTreeRoot().addedChildren.connect(self._onLayerTreeNodesAdded)
+
+        # Enabling or reloading the plugin over a project saved with mission layers reads
+        # no project, so strip them here too. No mission is open yet, so every mission
+        # layer here is a saved one.
+        self._removeSavedMissionLayers()
 
     @pyqtSlot(QgsLayerTreeNode, int, int)
     def _onLayerTreeNodesAdded(self, parent: QgsLayerTreeNode, indexFrom: int,
@@ -259,8 +267,21 @@ class MissionContext(QObject):
         for doc in list(self._missionDocuments.values()):
             self._closeMission(doc)
 
+    @pyqtSlot(QDomDocument)
+    def _onProjectRead(self, _document: QDomDocument) -> None:
+        # Reading a project clears the old one first, which closed every mission, so the
+        # mission layers and groups here are only the saved ones, empty.
+        self._removeSavedMissionLayers()
+
+    def _removeSavedMissionLayers(self) -> None:
+        # A layer the user put in a mission's group moves out with the same note as on a load.
+        with keepProjectDirtyFlag():
+            self._moveUserNodesOutOfMissionGroups()
+            removeSavedMissionLayers()
+
     def cleanup(self) -> None:
         QgsProject.instance().cleared.disconnect(self._closeEveryMission)
+        QgsProject.instance().readProject.disconnect(self._onProjectRead)
         QgsProject.instance().layerTreeRoot().addedChildren.disconnect(self._onLayerTreeNodesAdded)
         self._userNodesCheck.stop()
         # Closing removes the missions' groups with everything in them
